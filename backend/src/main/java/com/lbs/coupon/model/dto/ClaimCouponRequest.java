@@ -25,4 +25,6 @@ public class ClaimCouponRequest {
     @DecimalMin(value = "0.1", message = "查询半径必须大于 0")
     @DecimalMax(value = "50.0", message = "查询半径不能超过 50KM")
     private Double radiusKm = 5.0;
+
+    private String idempotencyKey;
 }

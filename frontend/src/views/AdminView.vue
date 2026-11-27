@@ -959,6 +959,7 @@ const couponForm = reactive<CouponSavePayload>({
   productScope: 'SELECTED',
   storeIds: [],
   productIds: [],
+  version: undefined,
 })
 
 // Store Modal
@@ -1076,6 +1077,7 @@ async function openCouponModal(coupon?: CouponAdmin) {
     couponForm.productScope = coupon.productScope
     couponForm.storeIds = [...coupon.storeIds]
     couponForm.productIds = [...coupon.productIds]
+    couponForm.version = coupon.version
   } else {
     editingCouponId.value = null
     const now = new Date()
@@ -1095,6 +1097,7 @@ async function openCouponModal(coupon?: CouponAdmin) {
     couponForm.productScope = 'SELECTED'
     couponForm.storeIds = pickerStores.value.filter((s) => s.status === 'ACTIVE').slice(0, 2).map((s) => s.id)
     couponForm.productIds = pickerProducts.value.filter((p) => p.status === 'ACTIVE').slice(0, 2).map((p) => p.id)
+    couponForm.version = undefined
   }
   showCouponModal.value = true
 }
@@ -1109,6 +1112,7 @@ async function submitCoupon() {
     }
     if (!editingCouponId.value) {
       delete payload.remainingStock
+      delete payload.version
       await adminApi.createCoupon(payload)
       toast.success('优惠券创建成功')
     } else {

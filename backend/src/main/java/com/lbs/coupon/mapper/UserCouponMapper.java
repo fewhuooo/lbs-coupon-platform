@@ -15,11 +15,15 @@ public interface UserCouponMapper {
 
     UserCouponVO findVoById(@Param("id") Long id);
 
+    UserCouponVO findVoByIdempotencyKey(@Param("userId") String userId, @Param("idempotencyKey") String idempotencyKey);
+
     List<UserCouponVO> findByUserId(@Param("userId") String userId);
 
     List<UserCouponVO> findAllRecent(@Param("limit") int limit);
 
     int countByUserAndCoupon(@Param("userId") String userId, @Param("couponId") Long couponId);
+
+    int countByCouponId(@Param("couponId") Long couponId);
 
     List<CouponCountRow> countByUserGroupedByCoupon(@Param("userId") String userId);
 

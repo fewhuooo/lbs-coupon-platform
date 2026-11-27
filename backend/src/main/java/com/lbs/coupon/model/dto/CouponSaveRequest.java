@@ -6,6 +6,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 @Data
@@ -20,12 +21,12 @@ public class CouponSaveRequest {
     private String couponType;
 
     @NotNull(message = "使用门槛不能为空")
-    @DecimalMin(value = "0.0", message = "门槛金额不能为负")
-    private Double thresholdAmount;
+    @DecimalMin(value = "0.00", message = "门槛金额不能为负")
+    private BigDecimal thresholdAmount;
 
     @NotNull(message = "优惠额度不能为空")
     @DecimalMin(value = "0.01", message = "优惠额度必须大于 0")
-    private Double discountValue;
+    private BigDecimal discountValue;
 
     @NotNull(message = "总库存不能为空")
     @Min(value = 1, message = "总库存至少为 1")
@@ -55,4 +56,6 @@ public class CouponSaveRequest {
     private List<Long> storeIds;
 
     private List<Long> productIds;
+
+    private Integer version;
 }

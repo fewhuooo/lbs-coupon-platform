@@ -8,9 +8,8 @@
         FROM products
         <where>
             <if test="keyword != null and keyword != ''">
-                AND (name LIKE '%' || #{keyword} || '%'
-                     OR sku LIKE '%' || #{keyword} || '%'
-                     OR category LIKE '%' || #{keyword} || '%')
+                <bind name="kwPattern" value="'%' + keyword + '%'" />
+                AND (name LIKE #{kwPattern} OR sku LIKE #{kwPattern} OR category LIKE #{kwPattern})
             </if>
             <if test="status != null and status != ''">
                 AND status = #{status}
@@ -52,7 +51,10 @@
         INSERT INTO products (name, sku, category, price, status, created_at, updated_at)
         VALUES (#{name}, #{sku}, #{category}, #{price}, #{status}, #{createdAt}, #{updatedAt})
         <selectKey keyProperty="id" resultType="long" order="AFTER">
-            SELECT last_insert_rowid()
+            <choose>
+                <when test="_databaseId == 'mysql'">SELECT LAST_INSERT_ID()</when>
+                <otherwise>SELECT last_insert_rowid()</otherwise>
+            </choose>
         </selectKey>
     </insert>
 

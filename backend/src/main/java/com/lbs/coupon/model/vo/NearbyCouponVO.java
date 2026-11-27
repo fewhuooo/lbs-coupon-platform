@@ -3,6 +3,7 @@ package com.lbs.coupon.model.vo;
 import com.lbs.coupon.model.entity.Product;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 @Data
@@ -11,8 +12,8 @@ public class NearbyCouponVO {
     private String title;
     private String description;
     private String couponType;
-    private Double thresholdAmount;
-    private Double discountValue;
+    private BigDecimal thresholdAmount;
+    private BigDecimal discountValue;
     private Integer totalStock;
     private Integer remainingStock;
     private Integer perUserLimit;

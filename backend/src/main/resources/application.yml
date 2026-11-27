@@ -4,6 +4,10 @@ server:
 app:
   db:
     path: ./data/lbs_coupon.db
+  geo:
+    provider: db
+  redis:
+    enabled: false
 
 spring:
   application:
@@ -11,6 +15,10 @@ spring:
   sql:
     init:
       mode: never
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
   datasource:
     driver-class-name: org.sqlite.JDBC
     url: jdbc:sqlite:${app.db.path}

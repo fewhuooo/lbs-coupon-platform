@@ -2,6 +2,7 @@ package com.lbs.coupon.model.vo;
 
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 @Data
@@ -9,10 +10,12 @@ public class UserCouponVO {
     private Long id;
     private String userId;
     private Long couponId;
+    private Integer claimSeq;
+    private String idempotencyKey;
     private String couponTitle;
     private String couponType;
-    private Double thresholdAmount;
-    private Double discountValue;
+    private BigDecimal thresholdAmount;
+    private BigDecimal discountValue;
     private String startTime;
     private String endTime;
     private Long matchedStoreId;

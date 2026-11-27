@@ -2,11 +2,14 @@ package com.lbs.coupon.service;
 
 import com.lbs.coupon.common.BusinessException;
 import com.lbs.coupon.common.TimeUtils;
+import com.lbs.coupon.mapper.CouponMapper;
 import com.lbs.coupon.mapper.ProductMapper;
 import com.lbs.coupon.model.dto.ProductSaveRequest;
 import com.lbs.coupon.model.entity.Product;
+import com.lbs.coupon.model.enums.EntityStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -15,9 +18,12 @@ import java.util.List;
 public class ProductService {
 
     private final ProductMapper productMapper;
+    private final CouponMapper couponMapper;
 
     public List<Product> list(String keyword, String status) {
-        String normalizedStatus = (status == null || status.isBlank()) ? null : normalizeStatus(status);
+        String normalizedStatus = (status == null || status.isBlank())
+                ? null
+                : EntityStatus.fromString(status, "商品状态").name();
         return productMapper.findAll(keyword, normalizedStatus);
     }
 
@@ -29,6 +35,7 @@ public class ProductService {
         return product;
     }
 
+    @Transactional
     public Product create(ProductSaveRequest req) {
         String sku = req.getSku().trim();
         if (productMapper.findBySku(sku) != null) {
@@ -40,13 +47,14 @@ public class ProductService {
         product.setSku(sku);
         product.setCategory(req.getCategory().trim());
         product.setPrice(req.getPrice());
-        product.setStatus(normalizeStatus(req.getStatus(), "ACTIVE"));
+        product.setStatus(resolveStatus(req.getStatus(), EntityStatus.ACTIVE.name()));
         product.setCreatedAt(now);
         product.setUpdatedAt(now);
         productMapper.insert(product);
         return product;
     }
 
+    @Transactional
     public Product update(Long id, ProductSaveRequest req) {
         Product existing = getById(id);
         String sku = req.getSku().trim();
@@ -59,16 +67,17 @@ public class ProductService {
         existing.setCategory(req.getCategory().trim());
         existing.setPrice(req.getPrice());
         if (req.getStatus() != null && !req.getStatus().isBlank()) {
-            existing.setStatus(normalizeStatus(req.getStatus()));
+            existing.setStatus(EntityStatus.fromString(req.getStatus(), "商品状态").name());
         }
         existing.setUpdatedAt(TimeUtils.nowStr());
         productMapper.update(existing);
         return existing;
     }
 
+    @Transactional
     public Product updateStatus(Long id, String status) {
         Product existing = getById(id);
-        String normalized = normalizeStatus(status);
+        String normalized = EntityStatus.fromString(status, "商品状态").name();
         String now = TimeUtils.nowStr();
         productMapper.updateStatus(id, normalized, now);
         existing.setStatus(normalized);
@@ -76,23 +85,19 @@ public class ProductService {
         return existing;
     }
 
+    @Transactional
     public void delete(Long id) {
         getById(id);
+        if (couponMapper.countCouponsByProductId(id) > 0) {
+            throw new BusinessException("该商品仍被优惠券关联，请先在优惠券中解除关联或下架");
+        }
         productMapper.deleteById(id);
     }
 
-    private String normalizeStatus(String status, String defaultValue) {
-        if (status == null || status.isBlank()) {
+    private String resolveStatus(String raw, String defaultValue) {
+        if (raw == null || raw.isBlank()) {
             return defaultValue;
         }
-        return normalizeStatus(status);
-    }
-
-    private String normalizeStatus(String status) {
-        String upper = status.trim().toUpperCase();
-        if (!"ACTIVE".equals(upper) && !"INACTIVE".equals(upper)) {
-            throw new BusinessException("商品状态只能为 ACTIVE 或 INACTIVE");
-        }
-        return upper;
+        return EntityStatus.fromString(raw, "商品状态").name();
     }
 }

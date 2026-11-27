@@ -5,6 +5,7 @@ import com.lbs.coupon.common.TimeUtils;
 import com.lbs.coupon.geo.GeoStoreMatch;
 import com.lbs.coupon.geo.GeoUtils;
 import com.lbs.coupon.geo.StoreGeoLocator;
+import com.lbs.coupon.lock.ClaimLockManager;
 import com.lbs.coupon.mapper.CouponMapper;
 import com.lbs.coupon.mapper.ProductMapper;
 import com.lbs.coupon.mapper.StoreMapper;
@@ -14,13 +15,18 @@ import com.lbs.coupon.model.entity.Coupon;
 import com.lbs.coupon.model.entity.Product;
 import com.lbs.coupon.model.entity.Store;
 import com.lbs.coupon.model.entity.UserCoupon;
+import com.lbs.coupon.model.enums.EntityStatus;
+import com.lbs.coupon.model.enums.ScopeType;
+import com.lbs.coupon.model.enums.UserCouponStatus;
 import com.lbs.coupon.model.vo.NearbyCouponVO;
 import com.lbs.coupon.model.vo.NearbyQueryResultVO;
 import com.lbs.coupon.model.vo.StoreWithDistanceVO;
 import com.lbs.coupon.model.vo.UserCouponVO;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,12 +48,14 @@ public class ConsumerLbsService {
     private final ProductMapper productMapper;
     private final CouponMapper couponMapper;
     private final UserCouponMapper userCouponMapper;
+    private final ClaimLockManager claimLockManager;
+    private final TransactionTemplate transactionTemplate;
 
     public NearbyQueryResultVO queryNearbyCoupons(double lat, double lng, double radiusKm, String userId) {
         validateCoordinates(lat, lng, radiusKm);
         double maxMeters = radiusKm * 1000.0;
 
-        // Two-phase LBS lookup for strict <= radiusKm active stores
+        // Pluggable two-phase or Redis GEO store lookup for strict <= radiusKm active stores
         List<GeoStoreMatch> nearbyMatches = storeGeoLocator.findNearbyActiveStores(lat, lng, radiusKm);
         List<StoreWithDistanceVO> nearbyStoreVos = nearbyMatches.stream()
                 .map(m -> toStoreDistanceVo(m.store(), m.distanceMeters(), true))
@@ -103,7 +111,7 @@ public class ConsumerLbsService {
             List<GeoStoreMatch> eligibleNearbyStores;
             int totalBoundStoreCount;
 
-            if ("ALL".equals(coupon.getStoreScope())) {
+            if (ScopeType.ALL.name().equals(coupon.getStoreScope())) {
                 eligibleNearbyStores = nearbyMatches;
                 totalBoundStoreCount = allActiveStores.size();
             } else {
@@ -118,14 +126,8 @@ public class ConsumerLbsService {
                 continue;
             }
 
-            // Deduplicate by coupon_id: pick nearest matched store while listing all matched nearby stores
-            List<StoreWithDistanceVO> matchedStoreVos = eligibleNearbyStores.stream()
-                    .map(m -> toStoreDistanceVo(m.store(), m.distanceMeters(), true))
-                    .toList();
-            StoreWithDistanceVO nearest = matchedStoreVos.get(0);
-
             List<Product> applicableProducts;
-            if ("ALL".equals(coupon.getProductScope())) {
+            if (ScopeType.ALL.name().equals(coupon.getProductScope())) {
                 applicableProducts = allActiveProducts;
             } else {
                 List<Long> pIds = productScopeMap.getOrDefault(coupon.getId(), Collections.emptyList());
@@ -133,7 +135,17 @@ public class ConsumerLbsService {
                         .map(activeProductById::get)
                         .filter(p -> p != null)
                         .toList();
+                // Hide coupons whose bound products are all inactive
+                if (applicableProducts.isEmpty()) {
+                    continue;
+                }
             }
+
+            // Deduplicate by coupon_id: pick nearest matched store while listing all matched nearby stores
+            List<StoreWithDistanceVO> matchedStoreVos = eligibleNearbyStores.stream()
+                    .map(m -> toStoreDistanceVo(m.store(), m.distanceMeters(), true))
+                    .toList();
+            StoreWithDistanceVO nearest = matchedStoreVos.get(0);
 
             int userClaimedCount = userClaimMap.getOrDefault(coupon.getId(), 0);
             boolean claimable = true;
@@ -180,17 +192,52 @@ public class ConsumerLbsService {
         return result;
     }
 
-    @Transactional
     public UserCouponVO claimCoupon(Long couponId, ClaimCouponRequest req) {
         double radiusKm = req.getRadiusKm() == null ? 5.0 : req.getRadiusKm();
         validateCoordinates(req.getLat(), req.getLng(), radiusKm);
         String userId = req.getUserId().trim();
+        String idempotencyKey = (req.getIdempotencyKey() == null || req.getIdempotencyKey().isBlank())
+                ? null
+                : req.getIdempotencyKey().trim();
+
+        // Acquire Redis distributed lock BEFORE transaction starts and release AFTER commit
+        String lockToken = claimLockManager.tryLock(userId, couponId);
+        try {
+            return transactionTemplate.execute(
+                    status -> doClaimInTransaction(couponId, userId, idempotencyKey, req, radiusKm));
+        } catch (DataIntegrityViolationException ex) {
+            if (idempotencyKey != null) {
+                UserCouponVO replay = userCouponMapper.findVoByIdempotencyKey(userId, idempotencyKey);
+                if (replay != null) {
+                    enrichUserCouponScopeNames(List.of(replay));
+                    return replay;
+                }
+            }
+            throw new BusinessException("领取过于频繁或已达到领取上限");
+        } finally {
+            claimLockManager.unlock(userId, couponId, lockToken);
+        }
+    }
+
+    private UserCouponVO doClaimInTransaction(
+            Long couponId,
+            String userId,
+            String idempotencyKey,
+            ClaimCouponRequest req,
+            double radiusKm) {
+        if (idempotencyKey != null) {
+            UserCouponVO existingIdem = userCouponMapper.findVoByIdempotencyKey(userId, idempotencyKey);
+            if (existingIdem != null) {
+                enrichUserCouponScopeNames(List.of(existingIdem));
+                return existingIdem;
+            }
+        }
 
         Coupon coupon = couponMapper.findById(couponId);
         if (coupon == null) {
             throw new BusinessException(404, "优惠券不存在");
         }
-        if (!"ACTIVE".equals(coupon.getStatus())) {
+        if (!EntityStatus.ACTIVE.name().equals(coupon.getStatus())) {
             throw new BusinessException("该优惠券已下架");
         }
         String now = TimeUtils.nowStr();
@@ -198,10 +245,19 @@ public class ConsumerLbsService {
             throw new BusinessException("当前不在优惠券有效领取时间内");
         }
 
+        if (ScopeType.SELECTED.name().equals(coupon.getProductScope())) {
+            List<Long> boundProductIds = couponMapper.findProductIdsByCouponId(couponId);
+            boolean hasActiveProduct = !boundProductIds.isEmpty() && productMapper.findByIds(boundProductIds).stream()
+                    .anyMatch(p -> EntityStatus.ACTIVE.name().equals(p.getStatus()));
+            if (!hasActiveProduct) {
+                throw new BusinessException("该优惠券暂无可用在售商品，暂不可领取");
+            }
+        }
+
         // Re-verify LBS 5KM radius against active eligible stores on the backend
         List<GeoStoreMatch> nearbyMatches = storeGeoLocator.findNearbyActiveStores(req.getLat(), req.getLng(), radiusKm);
         GeoStoreMatch nearestMatch;
-        if ("ALL".equals(coupon.getStoreScope())) {
+        if (ScopeType.ALL.name().equals(coupon.getStoreScope())) {
             nearestMatch = nearbyMatches.isEmpty() ? null : nearbyMatches.get(0);
         } else {
             Set<Long> boundStoreIds = new HashSet<>(couponMapper.findStoreIdsByCouponId(couponId));
@@ -215,7 +271,8 @@ public class ConsumerLbsService {
         }
 
         int claimed = userCouponMapper.countByUserAndCoupon(userId, couponId);
-        if (claimed >= coupon.getPerUserLimit()) {
+        int nextSeq = claimed + 1;
+        if (nextSeq > coupon.getPerUserLimit()) {
             throw new BusinessException("已达到领取上限（每人限领 " + coupon.getPerUserLimit() + " 张）");
         }
 
@@ -227,10 +284,19 @@ public class ConsumerLbsService {
         UserCoupon record = new UserCoupon();
         record.setUserId(userId);
         record.setCouponId(couponId);
+        record.setClaimSeq(nextSeq);
+        record.setIdempotencyKey(idempotencyKey);
+        // Persist immutable coupon rule snapshot at claim time
+        record.setCouponTitle(coupon.getTitle());
+        record.setCouponType(coupon.getCouponType());
+        record.setThresholdAmount(coupon.getThresholdAmount());
+        record.setDiscountValue(coupon.getDiscountValue());
+        record.setStartTime(coupon.getStartTime());
+        record.setEndTime(coupon.getEndTime());
         record.setMatchedStoreId(nearestMatch.store().getId());
         record.setMatchedStoreName(nearestMatch.store().getName());
         record.setMatchedDistanceM(nearestMatch.distanceMeters());
-        record.setStatus("UNUSED");
+        record.setStatus(UserCouponStatus.UNUSED.name());
         record.setClaimedAt(now);
         record.setUsedAt(null);
         userCouponMapper.insert(record);
@@ -267,7 +333,7 @@ public class ConsumerLbsService {
         if (!existing.getUserId().equals(userId.trim())) {
             throw new BusinessException("无权操作他人的优惠券");
         }
-        if ("USED".equals(existing.getStatus())) {
+        if (UserCouponStatus.USED.name().equals(existing.getStatus())) {
             throw new BusinessException("这张券已经使用过了");
         }
         String now = TimeUtils.nowStr();
@@ -297,7 +363,7 @@ public class ConsumerLbsService {
                 .collect(Collectors.toMap(Product::getId, Product::getName));
 
         for (UserCouponVO vo : records) {
-            if ("ALL".equals(vo.getStoreScope())) {
+            if (ScopeType.ALL.name().equals(vo.getStoreScope())) {
                 vo.setApplicableStoreNames(List.of("全部营业门店"));
             } else {
                 List<String> names = storeMapping.getOrDefault(vo.getCouponId(), List.of()).stream()
@@ -306,8 +372,8 @@ public class ConsumerLbsService {
                         .toList();
                 vo.setApplicableStoreNames(names);
             }
-            if ("ALL".equals(vo.getProductScope())) {
-                vo.setApplicableProductNames(List.of("全店在售商品"));
+            if (ScopeType.ALL.name().equals(vo.getProductScope())) {
+                vo.setApplicableProductNames(List.of("全场在售商品"));
             } else {
                 List<String> names = productMapping.getOrDefault(vo.getCouponId(), List.of()).stream()
                         .map(productNameMap::get)

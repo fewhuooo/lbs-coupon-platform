@@ -52,6 +52,7 @@ export interface CouponAdmin {
   status: EntityStatus
   storeScope: ScopeType
   productScope: ScopeType
+  version?: number
   createdAt: string
   updatedAt: string
   storeIds: number[]
@@ -162,4 +163,5 @@ export interface CouponSavePayload {
   productScope: ScopeType
   storeIds: number[]
   productIds: number[]
+  version?: number
 }

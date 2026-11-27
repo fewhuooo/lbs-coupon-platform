@@ -9,13 +9,12 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Two-phase LBS store locator:
- * 1) SQLite Bounding Box coarse filter using (status, lat, lng) index.
- * 2) Exact Haversine spherical distance filter (<= radiusKm * 1000m) sorted ascending.
+ * Relational DB two-phase LBS store locator (Bounding Box SQL pre-filter + Haversine filter).
+ * Serves as default locator in local SQLite mode and automatic fallback if Redis is unavailable.
  */
-@Component
+@Component("dbBoundingBoxGeoLocator")
 @RequiredArgsConstructor
-public class SqliteBoundingBoxGeoLocator implements StoreGeoLocator {
+public class DbBoundingBoxGeoLocator implements StoreGeoLocator {
 
     private final StoreMapper storeMapper;
 

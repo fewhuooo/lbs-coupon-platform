@@ -5,90 +5,133 @@
 
     <insert id="insert" parameterType="com.lbs.coupon.model.entity.UserCoupon">
         INSERT INTO user_coupons (
-            user_id, coupon_id, matched_store_id, matched_store_name,
-            matched_distance_m, status, claimed_at, used_at
+            user_id, coupon_id, claim_seq, idempotency_key,
+            coupon_title, coupon_type, threshold_amount, discount_value, start_time, end_time,
+            matched_store_id, matched_store_name, matched_distance_m,
+            status, claimed_at, used_at
         ) VALUES (
-            #{userId}, #{couponId}, #{matchedStoreId}, #{matchedStoreName},
-            #{matchedDistanceM}, #{status}, #{claimedAt}, #{usedAt}
+            #{userId}, #{couponId}, #{claimSeq}, #{idempotencyKey},
+            #{couponTitle}, #{couponType}, #{thresholdAmount}, #{discountValue}, #{startTime}, #{endTime},
+            #{matchedStoreId}, #{matchedStoreName}, #{matchedDistanceM},
+            #{status}, #{claimedAt}, #{usedAt}
         )
         <selectKey keyProperty="id" resultType="long" order="AFTER">
-            SELECT last_insert_rowid()
+            <choose>
+                <when test="_databaseId == 'mysql'">SELECT LAST_INSERT_ID()</when>
+                <otherwise>SELECT last_insert_rowid()</otherwise>
+            </choose>
         </selectKey>
     </insert>
 
     <select id="findVoById" resultType="com.lbs.coupon.model.vo.UserCouponVO">
         SELECT uc.id,
-               uc.user_id,
-               uc.coupon_id,
-               c.title AS couponTitle,
-               c.coupon_type AS couponType,
-               c.threshold_amount AS thresholdAmount,
-               c.discount_value AS discountValue,
-               c.start_time AS startTime,
-               c.end_time AS endTime,
+               uc.user_id AS userId,
+               uc.coupon_id AS couponId,
+               uc.claim_seq AS claimSeq,
+               uc.idempotency_key AS idempotencyKey,
+               uc.coupon_title AS couponTitle,
+               uc.coupon_type AS couponType,
+               uc.threshold_amount AS thresholdAmount,
+               uc.discount_value AS discountValue,
+               uc.start_time AS startTime,
+               uc.end_time AS endTime,
                uc.matched_store_id AS matchedStoreId,
                uc.matched_store_name AS matchedStoreName,
                uc.matched_distance_m AS matchedDistanceMeters,
                uc.status,
                uc.claimed_at AS claimedAt,
                uc.used_at AS usedAt,
-               c.store_scope AS storeScope,
-               c.product_scope AS productScope
+               COALESCE(c.store_scope, 'SELECTED') AS storeScope,
+               COALESCE(c.product_scope, 'SELECTED') AS productScope
         FROM user_coupons uc
-        INNER JOIN coupons c ON uc.coupon_id = c.id
+        LEFT JOIN coupons c ON uc.coupon_id = c.id
         WHERE uc.id = #{id}
+    </select>
+
+    <select id="findVoByIdempotencyKey" resultType="com.lbs.coupon.model.vo.UserCouponVO">
+        SELECT uc.id,
+               uc.user_id AS userId,
+               uc.coupon_id AS couponId,
+               uc.claim_seq AS claimSeq,
+               uc.idempotency_key AS idempotencyKey,
+               uc.coupon_title AS couponTitle,
+               uc.coupon_type AS couponType,
+               uc.threshold_amount AS thresholdAmount,
+               uc.discount_value AS discountValue,
+               uc.start_time AS startTime,
+               uc.end_time AS endTime,
+               uc.matched_store_id AS matchedStoreId,
+               uc.matched_store_name AS matchedStoreName,
+               uc.matched_distance_m AS matchedDistanceMeters,
+               uc.status,
+               uc.claimed_at AS claimedAt,
+               uc.used_at AS usedAt,
+               COALESCE(c.store_scope, 'SELECTED') AS storeScope,
+               COALESCE(c.product_scope, 'SELECTED') AS productScope
+        FROM user_coupons uc
+        LEFT JOIN coupons c ON uc.coupon_id = c.id
+        WHERE uc.user_id = #{userId} AND uc.idempotency_key = #{idempotencyKey}
+        LIMIT 1
     </select>
 
     <select id="findByUserId" resultType="com.lbs.coupon.model.vo.UserCouponVO">
         SELECT uc.id,
-               uc.user_id,
-               uc.coupon_id,
-               c.title AS couponTitle,
-               c.coupon_type AS couponType,
-               c.threshold_amount AS thresholdAmount,
-               c.discount_value AS discountValue,
-               c.start_time AS startTime,
-               c.end_time AS endTime,
+               uc.user_id AS userId,
+               uc.coupon_id AS couponId,
+               uc.claim_seq AS claimSeq,
+               uc.idempotency_key AS idempotencyKey,
+               uc.coupon_title AS couponTitle,
+               uc.coupon_type AS couponType,
+               uc.threshold_amount AS thresholdAmount,
+               uc.discount_value AS discountValue,
+               uc.start_time AS startTime,
+               uc.end_time AS endTime,
                uc.matched_store_id AS matchedStoreId,
                uc.matched_store_name AS matchedStoreName,
                uc.matched_distance_m AS matchedDistanceMeters,
                uc.status,
                uc.claimed_at AS claimedAt,
                uc.used_at AS usedAt,
-               c.store_scope AS storeScope,
-               c.product_scope AS productScope
+               COALESCE(c.store_scope, 'SELECTED') AS storeScope,
+               COALESCE(c.product_scope, 'SELECTED') AS productScope
         FROM user_coupons uc
-        INNER JOIN coupons c ON uc.coupon_id = c.id
+        LEFT JOIN coupons c ON uc.coupon_id = c.id
         WHERE uc.user_id = #{userId}
         ORDER BY uc.id DESC
     </select>
 
     <select id="findAllRecent" resultType="com.lbs.coupon.model.vo.UserCouponVO">
         SELECT uc.id,
-               uc.user_id,
-               uc.coupon_id,
-               c.title AS couponTitle,
-               c.coupon_type AS couponType,
-               c.threshold_amount AS thresholdAmount,
-               c.discount_value AS discountValue,
-               c.start_time AS startTime,
-               c.end_time AS endTime,
+               uc.user_id AS userId,
+               uc.coupon_id AS couponId,
+               uc.claim_seq AS claimSeq,
+               uc.idempotency_key AS idempotencyKey,
+               uc.coupon_title AS couponTitle,
+               uc.coupon_type AS couponType,
+               uc.threshold_amount AS thresholdAmount,
+               uc.discount_value AS discountValue,
+               uc.start_time AS startTime,
+               uc.end_time AS endTime,
                uc.matched_store_id AS matchedStoreId,
                uc.matched_store_name AS matchedStoreName,
                uc.matched_distance_m AS matchedDistanceMeters,
                uc.status,
                uc.claimed_at AS claimedAt,
                uc.used_at AS usedAt,
-               c.store_scope AS storeScope,
-               c.product_scope AS productScope
+               COALESCE(c.store_scope, 'SELECTED') AS storeScope,
+               COALESCE(c.product_scope, 'SELECTED') AS productScope
         FROM user_coupons uc
-        INNER JOIN coupons c ON uc.coupon_id = c.id
+        LEFT JOIN coupons c ON uc.coupon_id = c.id
         ORDER BY uc.id DESC
         LIMIT #{limit}
     </select>
 
     <select id="countByUserAndCoupon" resultType="int">
         SELECT COUNT(*) FROM user_coupons WHERE user_id = #{userId} AND coupon_id = #{couponId}
+    </select>
+
+    <select id="countByCouponId" resultType="int">
+        SELECT COUNT(*) FROM user_coupons WHERE coupon_id = #{couponId}
     </select>
 
     <select id="countByUserGroupedByCoupon" resultType="com.lbs.coupon.mapper.UserCouponMapper$CouponCountRow">

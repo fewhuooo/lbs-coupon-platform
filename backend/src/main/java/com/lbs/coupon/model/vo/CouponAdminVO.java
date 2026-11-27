@@ -4,6 +4,7 @@ import com.lbs.coupon.model.entity.Product;
 import com.lbs.coupon.model.entity.Store;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 @Data
@@ -12,8 +13,8 @@ public class CouponAdminVO {
     private String title;
     private String description;
     private String couponType;
-    private Double thresholdAmount;
-    private Double discountValue;
+    private BigDecimal thresholdAmount;
+    private BigDecimal discountValue;
     private Integer totalStock;
     private Integer remainingStock;
     private Integer perUserLimit;
@@ -22,6 +23,7 @@ public class CouponAdminVO {
     private String status;
     private String storeScope;
     private String productScope;
+    private Integer version;
     private String createdAt;
     private String updatedAt;
     private List<Long> storeIds;

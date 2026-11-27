@@ -18,7 +18,7 @@ public interface CouponMapper {
 
     int insert(Coupon coupon);
 
-    int update(Coupon coupon);
+    int updateWithOptimisticLock(Coupon coupon);
 
     int updateStatus(@Param("id") Long id, @Param("status") String status, @Param("updatedAt") String updatedAt);
 
@@ -34,6 +34,8 @@ public interface CouponMapper {
 
     List<MappingRow> findAllCouponStoreMappings(@Param("couponIds") List<Long> couponIds);
 
+    int countCouponsByStoreId(@Param("storeId") Long storeId);
+
     void insertCouponProducts(@Param("couponId") Long couponId, @Param("productIds") List<Long> productIds);
 
     void deleteCouponProducts(@Param("couponId") Long couponId);
@@ -41,6 +43,8 @@ public interface CouponMapper {
     List<Long> findProductIdsByCouponId(@Param("couponId") Long couponId);
 
     List<MappingRow> findAllCouponProductMappings(@Param("couponIds") List<Long> couponIds);
+
+    int countCouponsByProductId(@Param("productId") Long productId);
 
     int countAll();
 

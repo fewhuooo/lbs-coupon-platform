@@ -24,13 +24,21 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -480,7 +488,358 @@ class LbsCouponIntegrationTest {
                         .param("radiusKm", "5")
                         .param("userId", "user_zc"))
                 .andExpect(status().isOk())
+                .andExpect(header().exists("X-Trace-Id"))
                 .andExpect(jsonPath("$.data.nearbyStores.length()").value(0))
                 .andExpect(jsonPath("$.data.coupons.length()").value(0));
+    }
+
+    @Test
+    @Order(8)
+    void testDeletionProtectionForBoundEntitiesAndClaimedCoupons() throws Exception {
+        // Bound store cannot be deleted
+        mockMvc.perform(delete("/api/admin/stores/" + storeIds.get(0)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // Bound product cannot be deleted
+        mockMvc.perform(delete("/api/admin/products/" + productIds.get(0)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // Claimed coupon cannot be deleted
+        mockMvc.perform(delete("/api/admin/coupons/" + couponIds.get(1)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+    }
+
+    @Test
+    @Order(9)
+    void testImmutableClaimSnapshotAndOptimisticLockConflict() throws Exception {
+        Long couponId = couponIds.get(0); // 羊城通用 · 满50减15
+        String claimBody = objectMapper.writeValueAsString(Map.of(
+                "userId", "user_snapshot",
+                "lat", 23.1320,
+                "lng", 113.3245,
+                "radiusKm", 5.0
+        ));
+        mockMvc.perform(post("/api/consumer/coupons/" + couponId + "/claim")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(claimBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.discountValue").value(15));
+
+        MvcResult detailRes = mockMvc.perform(get("/api/admin/coupons/" + couponId))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode cNode = objectMapper.readTree(detailRes.getResponse().getContentAsString()).get("data");
+        int currentVersion = cNode.get("version").asInt();
+
+        String updatePayload = objectMapper.writeValueAsString(Map.ofEntries(
+                Map.entry("title", cNode.get("title").asText()),
+                Map.entry("description", cNode.get("description").asText()),
+                Map.entry("couponType", "FULL_REDUCTION"),
+                Map.entry("thresholdAmount", 50.0),
+                Map.entry("discountValue", 20.0),
+                Map.entry("totalStock", cNode.get("totalStock").asInt()),
+                Map.entry("remainingStock", cNode.get("remainingStock").asInt()),
+                Map.entry("perUserLimit", cNode.get("perUserLimit").asInt()),
+                Map.entry("startTime", cNode.get("startTime").asText()),
+                Map.entry("endTime", cNode.get("endTime").asText()),
+                Map.entry("status", "ACTIVE"),
+                Map.entry("storeScope", "ALL"),
+                Map.entry("productScope", "ALL"),
+                Map.entry("storeIds", List.of()),
+                Map.entry("productIds", List.of()),
+                Map.entry("version", currentVersion)
+        ));
+
+        // First update with valid version succeeds
+        mockMvc.perform(put("/api/admin/coupons/" + couponId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updatePayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.discountValue").value(20));
+
+        // Second update with stale version returns 409 Conflict
+        mockMvc.perform(put("/api/admin/coupons/" + couponId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updatePayload))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+
+        // Claimed wallet record retains original 15.0 snapshot
+        mockMvc.perform(get("/api/consumer/my-coupons").param("userId", "user_snapshot"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].discountValue").value(15));
+    }
+
+    @Test
+    @Order(10)
+    void testIdempotencyKeyReplay() throws Exception {
+        Long couponId = couponIds.get(0);
+        MvcResult beforeRes = mockMvc.perform(get("/api/admin/coupons/" + couponId))
+                .andExpect(status().isOk())
+                .andReturn();
+        int stockBefore = objectMapper.readTree(beforeRes.getResponse().getContentAsString())
+                .get("data").get("remainingStock").asInt();
+
+        String idemBody = objectMapper.writeValueAsString(Map.of(
+                "userId", "user_idem",
+                "lat", 23.1320,
+                "lng", 113.3245,
+                "radiusKm", 5.0,
+                "idempotencyKey", "idem-key-1001"
+        ));
+
+        MvcResult first = mockMvc.perform(post("/api/consumer/coupons/" + couponId + "/claim")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(idemBody))
+                .andExpect(status().isOk())
+                .andReturn();
+        long firstId = objectMapper.readTree(first.getResponse().getContentAsString()).get("data").get("id").asLong();
+
+        MvcResult second = mockMvc.perform(post("/api/consumer/coupons/" + couponId + "/claim")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(idemBody))
+                .andExpect(status().isOk())
+                .andReturn();
+        long secondId = objectMapper.readTree(second.getResponse().getContentAsString()).get("data").get("id").asLong();
+
+        assertEquals(firstId, secondId, "Replaying idempotencyKey must return identical userCouponId");
+
+        mockMvc.perform(get("/api/admin/coupons/" + couponId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.remainingStock").value(stockBefore - 1));
+    }
+
+    @Test
+    @Order(11)
+    void testAllBoundProductsInactiveHidesCouponAndBlocksClaim() throws Exception {
+        String prodReq = objectMapper.writeValueAsString(Map.of(
+                "name", "下架隐藏测试特饮",
+                "sku", "SKU-HIDE-01",
+                "category", "广式茶饮",
+                "price", 20.0,
+                "status", "ACTIVE"
+        ));
+        MvcResult prodRes = mockMvc.perform(post("/api/admin/products")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(prodReq))
+                .andExpect(status().isOk())
+                .andReturn();
+        long prodId = objectMapper.readTree(prodRes.getResponse().getContentAsString()).get("data").get("id").asLong();
+
+        String couponReq = objectMapper.writeValueAsString(Map.ofEntries(
+                Map.entry("title", "特定特饮立减5元"),
+                Map.entry("description", "用于验证商品全部下架后券隐藏"),
+                Map.entry("couponType", "CASH"),
+                Map.entry("thresholdAmount", 0.0),
+                Map.entry("discountValue", 5.0),
+                Map.entry("totalStock", 10),
+                Map.entry("perUserLimit", 1),
+                Map.entry("startTime", LocalDateTime.now().minusDays(1).format(FMT)),
+                Map.entry("endTime", LocalDateTime.now().plusDays(10).format(FMT)),
+                Map.entry("status", "ACTIVE"),
+                Map.entry("storeScope", "ALL"),
+                Map.entry("productScope", "SELECTED"),
+                Map.entry("storeIds", List.of()),
+                Map.entry("productIds", List.of(prodId))
+        ));
+        MvcResult couponRes = mockMvc.perform(post("/api/admin/coupons")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(couponReq))
+                .andExpect(status().isOk())
+                .andReturn();
+        long cid = objectMapper.readTree(couponRes.getResponse().getContentAsString()).get("data").get("id").asLong();
+
+        // Disable the only bound product
+        mockMvc.perform(patch("/api/admin/products/" + prodId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"INACTIVE\"}"))
+                .andExpect(status().isOk());
+
+        MvcResult nearbyRes = mockMvc.perform(get("/api/consumer/coupons/nearby")
+                        .param("lat", "23.1320")
+                        .param("lng", "113.3245")
+                        .param("radiusKm", "5")
+                        .param("userId", "user_hide_check"))
+                .andExpect(status().isOk())
+                .andReturn();
+        List<String> titles = objectMapper.readTree(nearbyRes.getResponse().getContentAsString())
+                .get("data").get("coupons").findValuesAsText("title");
+        assertFalse(titles.contains("特定特饮立减5元"), "Coupon with all bound products inactive must be hidden");
+
+        String claimBody = objectMapper.writeValueAsString(Map.of(
+                "userId", "user_hide_check",
+                "lat", 23.1320,
+                "lng", 113.3245,
+                "radiusKm", 5.0
+        ));
+        mockMvc.perform(post("/api/consumer/coupons/" + cid + "/claim")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(claimBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // Clean up unused coupon so later tests don't see extra items
+        mockMvc.perform(delete("/api/admin/coupons/" + cid))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @Order(12)
+    void testMultiThreadedConcurrentStockContention() throws Exception {
+        String couponReq = objectMapper.writeValueAsString(Map.ofEntries(
+                Map.entry("title", "高并发抢购券 · 立减5元"),
+                Map.entry("description", "20线程抢5张库存"),
+                Map.entry("couponType", "CASH"),
+                Map.entry("thresholdAmount", 0.0),
+                Map.entry("discountValue", 5.0),
+                Map.entry("totalStock", 5),
+                Map.entry("perUserLimit", 1),
+                Map.entry("startTime", LocalDateTime.now().minusDays(1).format(FMT)),
+                Map.entry("endTime", LocalDateTime.now().plusDays(10).format(FMT)),
+                Map.entry("status", "ACTIVE"),
+                Map.entry("storeScope", "ALL"),
+                Map.entry("productScope", "ALL"),
+                Map.entry("storeIds", List.of()),
+                Map.entry("productIds", List.of())
+        ));
+        MvcResult createRes = mockMvc.perform(post("/api/admin/coupons")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(couponReq))
+                .andExpect(status().isOk())
+                .andReturn();
+        long cid = objectMapper.readTree(createRes.getResponse().getContentAsString()).get("data").get("id").asLong();
+
+        int threads = 20;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger successCount = new AtomicInteger(0);
+        AtomicInteger failCount = new AtomicInteger(0);
+        List<Future<?>> futures = new ArrayList<>();
+
+        for (int i = 0; i < threads; i++) {
+            final String uid = "conc_user_" + i;
+            futures.add(pool.submit(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    String body = objectMapper.writeValueAsString(Map.of(
+                            "userId", uid,
+                            "lat", 23.1320,
+                            "lng", 113.3245,
+                            "radiusKm", 5.0
+                    ));
+                    int httpStatus = mockMvc.perform(post("/api/consumer/coupons/" + cid + "/claim")
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(body))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus();
+                    if (httpStatus == 200) {
+                        successCount.incrementAndGet();
+                    } else {
+                        failCount.incrementAndGet();
+                    }
+                } catch (Exception e) {
+                    failCount.incrementAndGet();
+                }
+            }));
+        }
+
+        ready.await();
+        start.countDown();
+        for (Future<?> f : futures) {
+            f.get();
+        }
+        pool.shutdown();
+
+        assertEquals(5, successCount.get(), "Exactly 5 claims should succeed for 5 stock");
+        assertEquals(15, failCount.get(), "Remaining 15 concurrent claims must fail");
+
+        mockMvc.perform(get("/api/admin/coupons/" + cid))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.remainingStock").value(0))
+                .andExpect(jsonPath("$.data.claimedCount").value(5));
+    }
+
+    @Test
+    @Order(13)
+    void testMultiThreadedSameUserPerUserLimitContention() throws Exception {
+        String couponReq = objectMapper.writeValueAsString(Map.ofEntries(
+                Map.entry("title", "同用户并发限领测试券"),
+                Map.entry("description", "10线程同用户抢限领1张"),
+                Map.entry("couponType", "CASH"),
+                Map.entry("thresholdAmount", 0.0),
+                Map.entry("discountValue", 3.0),
+                Map.entry("totalStock", 20),
+                Map.entry("perUserLimit", 1),
+                Map.entry("startTime", LocalDateTime.now().minusDays(1).format(FMT)),
+                Map.entry("endTime", LocalDateTime.now().plusDays(10).format(FMT)),
+                Map.entry("status", "ACTIVE"),
+                Map.entry("storeScope", "ALL"),
+                Map.entry("productScope", "ALL"),
+                Map.entry("storeIds", List.of()),
+                Map.entry("productIds", List.of())
+        ));
+        MvcResult createRes = mockMvc.perform(post("/api/admin/coupons")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(couponReq))
+                .andExpect(status().isOk())
+                .andReturn();
+        long cid = objectMapper.readTree(createRes.getResponse().getContentAsString()).get("data").get("id").asLong();
+
+        int threads = 10;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger successCount = new AtomicInteger(0);
+        AtomicInteger failCount = new AtomicInteger(0);
+        List<Future<?>> futures = new ArrayList<>();
+
+        for (int i = 0; i < threads; i++) {
+            futures.add(pool.submit(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    String body = objectMapper.writeValueAsString(Map.of(
+                            "userId", "conc_same_user",
+                            "lat", 23.1320,
+                            "lng", 113.3245,
+                            "radiusKm", 5.0
+                    ));
+                    int httpStatus = mockMvc.perform(post("/api/consumer/coupons/" + cid + "/claim")
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(body))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus();
+                    if (httpStatus == 200) {
+                        successCount.incrementAndGet();
+                    } else {
+                        failCount.incrementAndGet();
+                    }
+                } catch (Exception e) {
+                    failCount.incrementAndGet();
+                }
+            }));
+        }
+
+        ready.await();
+        start.countDown();
+        for (Future<?> f : futures) {
+            f.get();
+        }
+        pool.shutdown();
+
+        assertEquals(1, successCount.get(), "Exactly 1 claim should succeed when perUserLimit=1");
+        assertEquals(9, failCount.get(), "Remaining 9 concurrent claims by same user must fail");
+
+        mockMvc.perform(get("/api/admin/coupons/" + cid))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.remainingStock").value(19))
+                .andExpect(jsonPath("$.data.claimedCount").value(1));
     }
 }
