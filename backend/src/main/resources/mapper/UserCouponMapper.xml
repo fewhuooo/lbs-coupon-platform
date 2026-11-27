@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lbs.coupon.mapper.UserCouponMapper">
+
+    <insert id="insert" parameterType="com.lbs.coupon.model.entity.UserCoupon">
+        INSERT INTO user_coupons (
+            user_id, coupon_id, matched_store_id, matched_store_name,
+            matched_distance_m, status, claimed_at, used_at
+        ) VALUES (
+            #{userId}, #{couponId}, #{matchedStoreId}, #{matchedStoreName},
+            #{matchedDistanceM}, #{status}, #{claimedAt}, #{usedAt}
+        )
+        <selectKey keyProperty="id" resultType="long" order="AFTER">
+            SELECT last_insert_rowid()
+        </selectKey>
+    </insert>
+
+    <select id="findVoById" resultType="com.lbs.coupon.model.vo.UserCouponVO">
+        SELECT uc.id,
+               uc.user_id,
+               uc.coupon_id,
+               c.title AS couponTitle,
+               c.coupon_type AS couponType,
+               c.threshold_amount AS thresholdAmount,
+               c.discount_value AS discountValue,
+               c.start_time AS startTime,
+               c.end_time AS endTime,
+               uc.matched_store_id AS matchedStoreId,
+               uc.matched_store_name AS matchedStoreName,
+               uc.matched_distance_m AS matchedDistanceMeters,
+               uc.status,
+               uc.claimed_at AS claimedAt,
+               uc.used_at AS usedAt,
+               c.store_scope AS storeScope,
+               c.product_scope AS productScope
+        FROM user_coupons uc
+        INNER JOIN coupons c ON uc.coupon_id = c.id
+        WHERE uc.id = #{id}
+    </select>
+
+    <select id="findByUserId" resultType="com.lbs.coupon.model.vo.UserCouponVO">
+        SELECT uc.id,
+               uc.user_id,
+               uc.coupon_id,
+               c.title AS couponTitle,
+               c.coupon_type AS couponType,
+               c.threshold_amount AS thresholdAmount,
+               c.discount_value AS discountValue,
+               c.start_time AS startTime,
+               c.end_time AS endTime,
+               uc.matched_store_id AS matchedStoreId,
+               uc.matched_store_name AS matchedStoreName,
+               uc.matched_distance_m AS matchedDistanceMeters,
+               uc.status,
+               uc.claimed_at AS claimedAt,
+               uc.used_at AS usedAt,
+               c.store_scope AS storeScope,
+               c.product_scope AS productScope
+        FROM user_coupons uc
+        INNER JOIN coupons c ON uc.coupon_id = c.id
+        WHERE uc.user_id = #{userId}
+        ORDER BY uc.id DESC
+    </select>
+
+    <select id="findAllRecent" resultType="com.lbs.coupon.model.vo.UserCouponVO">
+        SELECT uc.id,
+               uc.user_id,
+               uc.coupon_id,
+               c.title AS couponTitle,
+               c.coupon_type AS couponType,
+               c.threshold_amount AS thresholdAmount,
+               c.discount_value AS discountValue,
+               c.start_time AS startTime,
+               c.end_time AS endTime,
+               uc.matched_store_id AS matchedStoreId,
+               uc.matched_store_name AS matchedStoreName,
+               uc.matched_distance_m AS matchedDistanceMeters,
+               uc.status,
+               uc.claimed_at AS claimedAt,
+               uc.used_at AS usedAt,
+               c.store_scope AS storeScope,
+               c.product_scope AS productScope
+        FROM user_coupons uc
+        INNER JOIN coupons c ON uc.coupon_id = c.id
+        ORDER BY uc.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="countByUserAndCoupon" resultType="int">
+        SELECT COUNT(*) FROM user_coupons WHERE user_id = #{userId} AND coupon_id = #{couponId}
+    </select>
+
+    <select id="countByUserGroupedByCoupon" resultType="com.lbs.coupon.mapper.UserCouponMapper$CouponCountRow">
+        SELECT coupon_id AS couponId, COUNT(*) AS cnt
+        FROM user_coupons
+        WHERE user_id = #{userId}
+        GROUP BY coupon_id
+    </select>
+
+    <select id="countAllGroupedByCoupon" resultType="com.lbs.coupon.mapper.UserCouponMapper$CouponCountRow">
+        SELECT coupon_id AS couponId, COUNT(*) AS cnt
+        FROM user_coupons
+        GROUP BY coupon_id
+    </select>
+
+    <update id="markAsUsed">
+        UPDATE user_coupons
+        SET status = 'USED', used_at = #{usedAt}
+        WHERE id = #{id} AND user_id = #{userId} AND status = 'UNUSED'
+    </update>
+
+    <select id="countTotal" resultType="int">
+        SELECT COUNT(*) FROM user_coupons
+    </select>
+
+    <select id="countUsed" resultType="int">
+        SELECT COUNT(*) FROM user_coupons WHERE status = 'USED'
+    </select>
+</mapper>

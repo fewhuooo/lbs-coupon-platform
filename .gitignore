@@ -1,0 +1,9 @@
+backend/target/
+backend/data/*.db-wal
+backend/data/*.db-shm
+frontend/node_modules/
+frontend/dist/
+.idea/
+*.iml
+*.log
+.DS_Store

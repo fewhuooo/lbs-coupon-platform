@@ -1,0 +1,48 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #f7f5f0;
+    color: #2c2a27;
+    font-feature-settings: "tnum";
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle Japanese paper ticket notches */
+.ticket-notch-top,
+.ticket-notch-bottom {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background-color: #f7f5f0;
+  border: 1px solid #e6e2d8;
+  border-radius: 9999px;
+  left: -6px;
+  z-index: 2;
+}
+
+.ticket-notch-top {
+  top: -7px;
+}
+
+.ticket-notch-bottom {
+  bottom: -7px;
+}
+
+/* Leaflet overrides to blend cleanly with washi palette */
+.leaflet-container {
+  background: #efece4;
+  font-family: inherit;
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 8px;
+  box-shadow: 0 2px 10px rgba(44, 42, 39, 0.08);
+  border: 1px solid #e6e2d8;
+}

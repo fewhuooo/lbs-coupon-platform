@@ -1,0 +1,26 @@
+server:
+  port: ${SERVER_PORT:8088}
+
+app:
+  db:
+    path: ./data/lbs_coupon.db
+
+spring:
+  application:
+    name: lbs-coupon-backend
+  sql:
+    init:
+      mode: never
+  datasource:
+    driver-class-name: org.sqlite.JDBC
+    url: jdbc:sqlite:${app.db.path}
+    hikari:
+      maximum-pool-size: 1
+      minimum-idle: 1
+      connection-init-sql: PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;
+
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+  type-aliases-package: com.lbs.coupon.model.entity
+  configuration:
+    map-underscore-to-camel-case: true

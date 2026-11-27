@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lbs.coupon.mapper.StoreMapper">
+
+    <select id="findAll" resultType="com.lbs.coupon.model.entity.Store">
+        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        FROM stores
+        <where>
+            <if test="keyword != null and keyword != ''">
+                AND (name LIKE '%' || #{keyword} || '%' OR address LIKE '%' || #{keyword} || '%')
+            </if>
+            <if test="status != null and status != ''">
+                AND status = #{status}
+            </if>
+        </where>
+        ORDER BY id DESC
+    </select>
+
+    <select id="findById" resultType="com.lbs.coupon.model.entity.Store">
+        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        FROM stores
+        WHERE id = #{id}
+    </select>
+
+    <select id="findByIds" resultType="com.lbs.coupon.model.entity.Store">
+        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        FROM stores
+        WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY id ASC
+    </select>
+
+    <select id="findActiveInBoundingBox" resultType="com.lbs.coupon.model.entity.Store">
+        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        FROM stores
+        WHERE status = 'ACTIVE'
+          AND lat BETWEEN #{minLat} AND #{maxLat}
+          AND lng BETWEEN #{minLng} AND #{maxLng}
+    </select>
+
+    <select id="findAllActive" resultType="com.lbs.coupon.model.entity.Store">
+        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        FROM stores
+        WHERE status = 'ACTIVE'
+        ORDER BY id ASC
+    </select>
+
+    <insert id="insert" parameterType="com.lbs.coupon.model.entity.Store">
+        INSERT INTO stores (name, address, city, lat, lng, status, created_at, updated_at)
+        VALUES (#{name}, #{address}, #{city}, #{lat}, #{lng}, #{status}, #{createdAt}, #{updatedAt})
+        <selectKey keyProperty="id" resultType="long" order="AFTER">
+            SELECT last_insert_rowid()
+        </selectKey>
+    </insert>
+
+    <update id="update" parameterType="com.lbs.coupon.model.entity.Store">
+        UPDATE stores
+        SET name = #{name},
+            address = #{address},
+            city = #{city},
+            lat = #{lat},
+            lng = #{lng},
+            status = #{status},
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <update id="updateStatus">
+        UPDATE stores
+        SET status = #{status}, updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <delete id="deleteById">
+        DELETE FROM stores WHERE id = #{id}
+    </delete>
+
+    <select id="countAll" resultType="int">
+        SELECT COUNT(*) FROM stores
+    </select>
+
+    <select id="countActive" resultType="int">
+        SELECT COUNT(*) FROM stores WHERE status = 'ACTIVE'
+    </select>
+</mapper>
