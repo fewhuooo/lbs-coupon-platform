@@ -8,15 +8,16 @@
 
 1. **可插拔 LBS 空间索引（`StoreGeoLocator` 策略模式）**
    - **默认模式（`db`）**：SQLite / MySQL 两阶段查询——先通过经纬度 Bounding Box 外接矩形走 `(status, lat, lng)` 联合索引粗筛，再用 Haversine 球面距离公式精确过滤 `<= 5000m` 营业门店。
-   - **增强模式（`redis`）**：启动预热全量营业门店到 Redis GEO（`lbs:stores:geo`），使用 `GEORADIUS / GEOSEARCH` 毫秒级按距离升序检索；门店新增、改址、停业或删除时通过 `@TransactionalEventListener(AFTER_COMMIT)` 同步 Redis 索引；Redis 异常时自动降级回 DB 查询。
+   - **增强模式（`redis`）**：启动及每 5 分钟定时通过临时 Key + 原子 `RENAME` 零空窗预热 Redis GEO（`lbs:stores:geo`），查询前检测就绪标记并在 Key 被驱逐/重启后自动单飞重建或降级 DB；门店变更通过分段锁（64 槽位）回查数据库最新状态后同步索引，避免乱序覆盖。
 2. **多门店同券去重聚合**：一张券关联 5KM 内多家门店时，服务端按 `coupon_id` 去重，只展示 1 张券并高亮**最近可用门店与精确距离**，同时汇总附近所有可用门店与在售适用商品；若指定商品全部下架，该券自动隐藏并禁止领取。
 3. **高并发防超发、防超领与幂等防重**
-   - **分布式防重锁**：`mysql-redis` 模式下领券先抢占 Redis `SET NX EX 5` 分布式锁（事务外加锁、事务提交后 Lua 脚本原子释放），拦截高频连点。
-   - **数据库最终一致性**：`UPDATE coupons SET remaining_stock = remaining_stock - 1, version = version + 1 WHERE id = ? AND remaining_stock > 0 AND status = 'ACTIVE' ...` 原子扣减库存；`user_coupons` 建立 `UNIQUE(user_id, coupon_id, claim_seq)` 与 `UNIQUE(user_id, idempotency_key)` 唯一约束，配合 `CHECK` 约束从库表层兜底防超发、防超领并支持 `idempotencyKey` 幂等重放。
-4. **不可变发券快照 + 乐观锁 + 引用删除保护**
+   - **分布式锁 + 有界自旋 + 事务外 I/O**：`mysql-redis` 模式下先在事务外执行幂等快检与 Redis GEO 候选店查询，再抢占 Redis `SET NX EX 10` 锁（支持 400ms 有界自旋重试，事务提交后 Lua 脚本原子释放），避免写事务持锁期间跨网络阻塞数据库连接池。
+   - **行锁 + 版本号 + 库表约束兜底**：领券写事务首句通过 `SELECT ... FOR UPDATE` 锁定券行获取最新提交版本（MySQL InnoDB），校验库内实时门店坐标/状态后按 `WHERE id = ? AND version = ? AND remaining_stock > 0 ...` 原子扣减；核销将有效期条件直接下沉至 `UPDATE ... WHERE status = 'UNUSED' AND start_time <= ? AND end_time >= ?`；`user_coupons` 建立 `uk_user_coupon_seq` 与 `uk_user_coupon_idem` 唯一约束（禁止同用户跨券复用 `idempotencyKey`，冲突返回 `409`）。
+4. **不可变发券快照 + 乐观锁 + 引用与异常保护**
    - `user_coupons` 持久化领券瞬间的优惠券名称、类型、门槛、优惠额（`BigDecimal`）及有效期快照，后台修改券规则不会篡改用户已领卡包凭证；
-   - 后台更新优惠券携带 `version` 乐观锁（冲突返回 `409`）且校验总库存不得小于已领数量；
-   - 已被领取的优惠券禁止删除（仅允许下架），仍被优惠券关联的门店或商品禁止删除（外键 `ON DELETE RESTRICT` + 业务前置校验）。
+   - 后台更新优惠券（`PUT`）强制校验版本号 `version` 与上界约束 `remainingStock <= totalStock - claimedCount`，状态切换（`PATCH /status`）支持可选 `version` 乐观锁（冲突均返回 `409` 并支持前端自动刷新表单）；
+   - 已被领取的优惠券禁止删除，仍被关联的门店或商品禁止删除（外键 `ON DELETE RESTRICT` + 全局异常映射 `DataIntegrityViolationException` / 锁冲突为 HTTP `409`）；
+   - 前端消费端自动生成 `idempotencyKey`、按券/卡包独立跟踪并发请求状态并校验请求序号防串户乱序。
 5. **全链路可观测性**：`TraceLoggingFilter` 为每个 `/api/**` 请求注入 `MDC(traceId)` 与响应头 `X-Trace-Id`，记录接口耗时。
 
 ---
@@ -73,4 +74,4 @@ mvn test
 
 覆盖测试项：
 - `GeoUtilsTest`：Haversine 距离精度、4.98km vs 5.02km 严格 5KM 边界、Bounding Box 覆盖；
-- `LbsCouponIntegrationTest`：空库无自动填充断言、广州各区 5KM 匹配与多门店去重、停业/下架商品自动隐藏、引用删除保护、不可变领券快照、乐观锁 `409` 冲突、`idempotencyKey` 幂等重放、以及 **20 线程并发抢 5 张券 + 同用户 10 线程并发抢限领券**压测（零超发、零超领）。
+- `LbsCouponIntegrationTest`：空库无自动填充断言、广州各区 5KM 匹配与多门店去重、停业/下架商品自动隐藏、引用删除保护、不可变领券快照、乐观锁 `409` 冲突与库存防超改（`totalStock - claimedCount`）、`idempotencyKey` 幂等重放及跨券防复用 `409`、以及 **20 线程并发抢 5 张券 + 同用户 10 线程并发抢限领券 + 10 线程并发核销同一张券**压测（零超发、零超领、零重复核销）。

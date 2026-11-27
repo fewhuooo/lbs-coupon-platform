@@ -8,4 +8,6 @@ public class StatusUpdateRequest {
 
     @NotBlank(message = "状态不能为空")
     private String status;
+
+    private Integer version;
 }

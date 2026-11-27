@@ -14,6 +14,8 @@ public interface CouponMapper {
 
     Coupon findById(@Param("id") Long id);
 
+    Coupon findByIdForUpdate(@Param("id") Long id);
+
     List<Coupon> findActiveValid(@Param("now") String now);
 
     int insert(Coupon coupon);
@@ -22,9 +24,15 @@ public interface CouponMapper {
 
     int updateStatus(@Param("id") Long id, @Param("status") String status, @Param("updatedAt") String updatedAt);
 
+    int updateStatusWithOptimisticLock(
+            @Param("id") Long id,
+            @Param("status") String status,
+            @Param("version") Integer version,
+            @Param("updatedAt") String updatedAt);
+
     int deleteById(@Param("id") Long id);
 
-    int decrementStockAtomically(@Param("id") Long id, @Param("now") String now);
+    int decrementStockAtomically(@Param("id") Long id, @Param("version") Integer version, @Param("now") String now);
 
     void insertCouponStores(@Param("couponId") Long couponId, @Param("storeIds") List<Long> storeIds);
 

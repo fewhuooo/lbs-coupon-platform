@@ -11,9 +11,10 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 /**
- * Redis SET NX EX lock with atomic Lua release script to reject concurrent duplicate claims.
+ * Redis SET NX EX lock with bounded spin-retry and atomic Lua release script.
  */
 @Slf4j
 @Component
@@ -22,6 +23,9 @@ import java.util.UUID;
 public class RedisClaimLockManager implements ClaimLockManager {
 
     private static final String KEY_PREFIX = "lbs:claim:lock:";
+    private static final Duration LOCK_TTL = Duration.ofSeconds(10);
+    private static final long MAX_WAIT_MS = 400L;
+    private static final long RETRY_SLEEP_MS = 30L;
     private static final DefaultRedisScript<Long> UNLOCK_SCRIPT = new DefaultRedisScript<>(
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
             Long.class
@@ -33,18 +37,30 @@ public class RedisClaimLockManager implements ClaimLockManager {
     public String tryLock(String userId, Long couponId) {
         String key = buildKey(userId, couponId);
         String token = UUID.randomUUID().toString();
-        Boolean acquired;
-        try {
-            acquired = stringRedisTemplate.opsForValue().setIfAbsent(key, token, Duration.ofSeconds(5));
-        } catch (Exception ex) {
-            // Fail open to DB unique constraint uk_user_coupon_seq if Redis is temporarily unavailable
-            log.warn("Redis claim lock unavailable, falling back to DB constraint: {}", ex.getMessage());
-            return null;
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAX_WAIT_MS);
+
+        while (true) {
+            Boolean acquired;
+            try {
+                acquired = stringRedisTemplate.opsForValue().setIfAbsent(key, token, LOCK_TTL);
+            } catch (Exception ex) {
+                // Fail open to DB row lock + unique constraints if Redis is temporarily unavailable
+                log.warn("Redis claim lock unavailable, falling back to DB constraint: {}", ex.getMessage());
+                return null;
+            }
+            if (Boolean.TRUE.equals(acquired)) {
+                return token;
+            }
+            if (System.nanoTime() >= deadlineNanos) {
+                throw new BusinessException(409, "领取请求处理中，请稍后重试");
+            }
+            try {
+                Thread.sleep(RETRY_SLEEP_MS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new BusinessException(409, "领取请求处理中，请稍后重试");
+            }
         }
-        if (Boolean.FALSE.equals(acquired)) {
-            throw new BusinessException("正在处理中，请勿重复提交");
-        }
-        return token;
     }
 
     @Override

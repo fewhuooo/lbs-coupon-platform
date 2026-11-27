@@ -150,7 +150,11 @@
     <update id="markAsUsed">
         UPDATE user_coupons
         SET status = 'USED', used_at = #{usedAt}
-        WHERE id = #{id} AND user_id = #{userId} AND status = 'UNUSED'
+        WHERE id = #{id}
+          AND user_id = #{userId}
+          AND status = 'UNUSED'
+          AND start_time &lt;= #{usedAt}
+          AND end_time &gt;= #{usedAt}
     </update>
 
     <select id="countTotal" resultType="int">

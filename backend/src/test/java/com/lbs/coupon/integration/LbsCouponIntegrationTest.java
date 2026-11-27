@@ -842,4 +842,151 @@ class LbsCouponIntegrationTest {
                 .andExpect(jsonPath("$.data.remainingStock").value(19))
                 .andExpect(jsonPath("$.data.claimedCount").value(1));
     }
+
+    @Test
+    @Order(14)
+    void testAdminStockOversellAndMissingVersionRejected() throws Exception {
+        Long couponId = couponIds.get(0);
+        MvcResult detailRes = mockMvc.perform(get("/api/admin/coupons/" + couponId))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode cNode = objectMapper.readTree(detailRes.getResponse().getContentAsString()).get("data");
+        int currentVersion = cNode.get("version").asInt();
+        int totalStock = cNode.get("totalStock").asInt();
+
+        // Missing version must be rejected with 400
+        String missingVersionBody = objectMapper.writeValueAsString(Map.ofEntries(
+                Map.entry("title", cNode.get("title").asText()),
+                Map.entry("description", cNode.get("description").asText()),
+                Map.entry("couponType", cNode.get("couponType").asText()),
+                Map.entry("thresholdAmount", cNode.get("thresholdAmount").asDouble()),
+                Map.entry("discountValue", cNode.get("discountValue").asDouble()),
+                Map.entry("totalStock", totalStock),
+                Map.entry("remainingStock", cNode.get("remainingStock").asInt()),
+                Map.entry("perUserLimit", cNode.get("perUserLimit").asInt()),
+                Map.entry("startTime", cNode.get("startTime").asText()),
+                Map.entry("endTime", cNode.get("endTime").asText()),
+                Map.entry("status", cNode.get("status").asText()),
+                Map.entry("storeScope", cNode.get("storeScope").asText()),
+                Map.entry("productScope", cNode.get("productScope").asText()),
+                Map.entry("storeIds", List.of()),
+                Map.entry("productIds", List.of())
+        ));
+        mockMvc.perform(put("/api/admin/coupons/" + couponId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(missingVersionBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // Setting remainingStock > totalStock - claimedCount must be rejected with 400
+        String oversellBody = objectMapper.writeValueAsString(Map.ofEntries(
+                Map.entry("title", cNode.get("title").asText()),
+                Map.entry("description", cNode.get("description").asText()),
+                Map.entry("couponType", cNode.get("couponType").asText()),
+                Map.entry("thresholdAmount", cNode.get("thresholdAmount").asDouble()),
+                Map.entry("discountValue", cNode.get("discountValue").asDouble()),
+                Map.entry("totalStock", totalStock),
+                Map.entry("remainingStock", totalStock),
+                Map.entry("perUserLimit", cNode.get("perUserLimit").asInt()),
+                Map.entry("startTime", cNode.get("startTime").asText()),
+                Map.entry("endTime", cNode.get("endTime").asText()),
+                Map.entry("status", cNode.get("status").asText()),
+                Map.entry("storeScope", cNode.get("storeScope").asText()),
+                Map.entry("productScope", cNode.get("productScope").asText()),
+                Map.entry("storeIds", List.of()),
+                Map.entry("productIds", List.of()),
+                Map.entry("version", currentVersion)
+        ));
+        mockMvc.perform(put("/api/admin/coupons/" + couponId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(oversellBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // PATCH /status with stale version must return 409 Conflict
+        mockMvc.perform(patch("/api/admin/coupons/" + couponId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"INACTIVE\",\"version\":" + (currentVersion + 99) + "}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+    }
+
+    @Test
+    @Order(15)
+    void testCrossCouponIdempotencyKeyRejected() throws Exception {
+        String crossCouponBody = objectMapper.writeValueAsString(Map.of(
+                "userId", "user_idem",
+                "lat", 23.1320,
+                "lng", 113.3245,
+                "radiusKm", 5.0,
+                "idempotencyKey", "idem-key-1001"
+        ));
+        mockMvc.perform(post("/api/consumer/coupons/" + couponIds.get(1) + "/claim")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(crossCouponBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+    }
+
+    @Test
+    @Order(16)
+    void testMultiThreadedConcurrentRedeem() throws Exception {
+        String claimBody = objectMapper.writeValueAsString(Map.of(
+                "userId", "user_conc_redeem",
+                "lat", 23.1320,
+                "lng", 113.3245,
+                "radiusKm", 5.0,
+                "idempotencyKey", "redeem-setup-key"
+        ));
+        MvcResult claimRes = mockMvc.perform(post("/api/consumer/coupons/" + couponIds.get(1) + "/claim")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(claimBody))
+                .andExpect(status().isOk())
+                .andReturn();
+        long userCouponId = objectMapper.readTree(claimRes.getResponse().getContentAsString())
+                .get("data").get("id").asLong();
+
+        int threads = 10;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger successCount = new AtomicInteger(0);
+        AtomicInteger failCount = new AtomicInteger(0);
+        List<Future<?>> futures = new ArrayList<>();
+
+        for (int i = 0; i < threads; i++) {
+            futures.add(pool.submit(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    int httpStatus = mockMvc.perform(post("/api/consumer/my-coupons/" + userCouponId + "/use")
+                                    .param("userId", "user_conc_redeem"))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus();
+                    if (httpStatus == 200) {
+                        successCount.incrementAndGet();
+                    } else {
+                        failCount.incrementAndGet();
+                    }
+                } catch (Exception e) {
+                    failCount.incrementAndGet();
+                }
+            }));
+        }
+
+        ready.await();
+        start.countDown();
+        for (Future<?> f : futures) {
+            f.get();
+        }
+        pool.shutdown();
+
+        assertEquals(1, successCount.get(), "Exactly 1 concurrent redeem request should succeed");
+        assertEquals(9, failCount.get(), "Remaining 9 concurrent redeem requests must fail");
+
+        mockMvc.perform(get("/api/consumer/my-coupons").param("userId", "user_conc_redeem"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].status").value("USED"));
+    }
 }

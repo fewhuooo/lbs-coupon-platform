@@ -43,10 +43,10 @@ export const adminApi = {
     })
   },
 
-  updateCouponStatus(id: number, status: EntityStatus) {
+  updateCouponStatus(id: number, status: EntityStatus, version?: number) {
     return request<CouponAdmin>(`/api/admin/coupons/${id}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(version !== undefined ? { status, version } : { status }),
     })
   },
 

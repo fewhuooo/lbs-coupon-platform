@@ -55,7 +55,8 @@ public class AdminCouponController {
     public ApiResponse<CouponAdminVO> updateStatus(
             @PathVariable Long id,
             @Valid @RequestBody StatusUpdateRequest request) {
-        return ApiResponse.success("状态已更新", couponAdminService.updateStatus(id, request.getStatus()));
+        return ApiResponse.success("状态已更新",
+                couponAdminService.updateStatus(id, request.getStatus(), request.getVersion()));
     }
 
     @DeleteMapping("/{id}")

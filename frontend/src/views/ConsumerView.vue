@@ -132,7 +132,7 @@
             v-for="coupon in displayedCoupons"
             :key="coupon.id"
             :coupon="coupon"
-            :claiming="claimingId === coupon.id"
+            :claiming="claimingIds.has(coupon.id)"
             @select="selectedCoupon = $event"
             @claim="handleClaim"
           />
@@ -198,10 +198,10 @@
                 v-if="item.status === 'UNUSED'"
                 type="button"
                 class="px-3 py-1 rounded-md border border-akacha/40 text-akacha hover:bg-akacha-soft transition text-xs"
-                :disabled="usingId === item.id"
+                :disabled="usingIds.has(item.id)"
                 @click="handleUseCoupon(item)"
               >
-                {{ usingId === item.id ? '核销中...' : '立即核销' }}
+                {{ usingIds.has(item.id) ? '核销中...' : '立即核销' }}
               </button>
               <span v-else>使用于 {{ item.usedAt?.slice(5, 16) }}</span>
             </div>
@@ -320,12 +320,12 @@
                 ? 'bg-akacha hover:bg-akacha-hover text-white'
                 : 'bg-washi text-stone-light cursor-not-allowed'
             "
-            :disabled="!selectedCoupon.claimable || claimingId === selectedCoupon.id"
+            :disabled="!selectedCoupon.claimable || claimingIds.has(selectedCoupon.id)"
             @click="handleClaim(selectedCoupon)"
           >
             {{
               selectedCoupon.claimable
-                ? claimingId === selectedCoupon.id
+                ? claimingIds.has(selectedCoupon.id)
                   ? '领取中...'
                   : '立即领取'
                 : selectedCoupon.unclaimableReason === 'SOLD_OUT'
@@ -367,14 +367,15 @@ const onlyClaimable = ref(false)
 const locating = ref(false)
 const loadingNearby = ref(false)
 const loadingWallet = ref(false)
-const claimingId = ref<number | null>(null)
-const usingId = ref<number | null>(null)
+const claimingIds = ref<Set<number>>(new Set())
+const usingIds = ref<Set<number>>(new Set())
 
 const nearbyResult = ref<NearbyQueryResult | null>(null)
 const myCoupons = ref<UserCoupon[]>([])
 const selectedCoupon = ref<NearbyCoupon | null>(null)
 
 let nearbySeq = 0
+let walletSeq = 0
 
 const displayedCoupons = computed(() => {
   const list = [...(nearbyResult.value?.coupons || [])]
@@ -420,13 +421,20 @@ async function fetchNearby() {
 }
 
 async function fetchWallet() {
+  const seq = ++walletSeq
   loadingWallet.value = true
   try {
-    myCoupons.value = await consumerApi.getMyCoupons(props.userId)
+    const res = await consumerApi.getMyCoupons(props.userId)
+    if (seq !== walletSeq) return
+    myCoupons.value = res
   } catch (err) {
-    toast.error((err as Error).message)
+    if (seq === walletSeq) {
+      toast.error((err as Error).message)
+    }
   } finally {
-    loadingWallet.value = false
+    if (seq === walletSeq) {
+      loadingWallet.value = false
+    }
   }
 }
 
@@ -463,25 +471,38 @@ function locateByBrowser() {
 }
 
 async function handleClaim(coupon: NearbyCoupon) {
-  claimingId.value = coupon.id
+  if (claimingIds.value.has(coupon.id)) return
+  const nextSet = new Set(claimingIds.value)
+  nextSet.add(coupon.id)
+  claimingIds.value = nextSet
+  const idempotencyKey =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `claim-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
   try {
     await consumerApi.claimCoupon(coupon.id, {
       userId: props.userId,
       lat: lat.value,
       lng: lng.value,
       radiusKm: radiusKm.value,
+      idempotencyKey,
     })
     toast.success('领取成功')
     await Promise.all([fetchNearby(), fetchWallet()])
   } catch (err) {
     toast.error((err as Error).message)
   } finally {
-    claimingId.value = null
+    const doneSet = new Set(claimingIds.value)
+    doneSet.delete(coupon.id)
+    claimingIds.value = doneSet
   }
 }
 
 async function handleUseCoupon(item: UserCoupon) {
-  usingId.value = item.id
+  if (usingIds.value.has(item.id)) return
+  const nextSet = new Set(usingIds.value)
+  nextSet.add(item.id)
+  usingIds.value = nextSet
   try {
     await consumerApi.useCoupon(item.id, props.userId)
     toast.success('核销成功')
@@ -489,7 +510,9 @@ async function handleUseCoupon(item: UserCoupon) {
   } catch (err) {
     toast.error((err as Error).message)
   } finally {
-    usingId.value = null
+    const doneSet = new Set(usingIds.value)
+    doneSet.delete(item.id)
+    usingIds.value = doneSet
   }
 }
 

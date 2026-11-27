@@ -172,12 +172,13 @@
                 <td class="px-4 py-3 whitespace-nowrap">
                   <button
                     type="button"
-                    class="px-2.5 py-0.5 rounded-full text-[11px] border transition"
+                    class="px-2.5 py-0.5 rounded-full text-[11px] border transition disabled:opacity-50 disabled:cursor-not-allowed"
                     :class="
                       c.status === 'ACTIVE'
                         ? 'bg-matcha-soft border-matcha/30 text-matcha'
                         : 'bg-washi border-washi-line text-stone-light'
                     "
+                    :disabled="busyCouponIds.has(c.id)"
                     @click="toggleCouponStatus(c)"
                   >
                     {{ c.status === 'ACTIVE' ? '已上架' : '已下架' }}
@@ -187,7 +188,12 @@
                   <button type="button" class="text-sumi hover:text-akacha" @click="openCouponModal(c)">
                     编辑
                   </button>
-                  <button type="button" class="text-stone-light hover:text-akacha" @click="removeCoupon(c)">
+                  <button
+                    type="button"
+                    class="text-stone-light hover:text-akacha disabled:opacity-40 disabled:cursor-not-allowed"
+                    :disabled="busyCouponIds.has(c.id)"
+                    @click="removeCoupon(c)"
+                  >
                     删除
                   </button>
                 </td>
@@ -262,12 +268,13 @@
                 <td class="px-4 py-3 whitespace-nowrap">
                   <button
                     type="button"
-                    class="px-2.5 py-0.5 rounded-full text-[11px] border transition"
+                    class="px-2.5 py-0.5 rounded-full text-[11px] border transition disabled:opacity-50 disabled:cursor-not-allowed"
                     :class="
                       s.status === 'ACTIVE'
                         ? 'bg-matcha-soft border-matcha/30 text-matcha'
                         : 'bg-washi border-washi-line text-stone-light'
                     "
+                    :disabled="busyStoreIds.has(s.id)"
                     @click="toggleStoreStatus(s)"
                   >
                     {{ s.status === 'ACTIVE' ? '营业中' : '已停业' }}
@@ -277,7 +284,12 @@
                   <button type="button" class="text-sumi hover:text-akacha" @click="openStoreModal(s)">
                     编辑
                   </button>
-                  <button type="button" class="text-stone-light hover:text-akacha" @click="removeStore(s)">
+                  <button
+                    type="button"
+                    class="text-stone-light hover:text-akacha disabled:opacity-40 disabled:cursor-not-allowed"
+                    :disabled="busyStoreIds.has(s.id)"
+                    @click="removeStore(s)"
+                  >
                     删除
                   </button>
                 </td>
@@ -350,12 +362,13 @@
                 <td class="px-4 py-3 whitespace-nowrap">
                   <button
                     type="button"
-                    class="px-2.5 py-0.5 rounded-full text-[11px] border transition"
+                    class="px-2.5 py-0.5 rounded-full text-[11px] border transition disabled:opacity-50 disabled:cursor-not-allowed"
                     :class="
                       p.status === 'ACTIVE'
                         ? 'bg-matcha-soft border-matcha/30 text-matcha'
                         : 'bg-washi border-washi-line text-stone-light'
                     "
+                    :disabled="busyProductIds.has(p.id)"
                     @click="toggleProductStatus(p)"
                   >
                     {{ p.status === 'ACTIVE' ? '在售' : '已下架' }}
@@ -365,7 +378,12 @@
                   <button type="button" class="text-sumi hover:text-akacha" @click="openProductModal(p)">
                     编辑
                   </button>
-                  <button type="button" class="text-stone-light hover:text-akacha" @click="removeProduct(p)">
+                  <button
+                    type="button"
+                    class="text-stone-light hover:text-akacha disabled:opacity-40 disabled:cursor-not-allowed"
+                    :disabled="busyProductIds.has(p.id)"
+                    @click="removeProduct(p)"
+                  >
                     删除
                   </button>
                 </td>
@@ -891,10 +909,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import { Plus, RefreshCw, X } from 'lucide-vue-next'
 import LbsMapPicker from '../components/LbsMapPicker.vue'
 import { adminApi } from '../api/admin'
+import { ApiError } from '../api/http'
 import { useToast } from '../composables/useToast'
 import type {
   CouponAdmin,
@@ -921,6 +940,28 @@ const tabs: Array<{ key: AdminTab; label: string }> = [
 const toast = useToast()
 const activeTab = ref<AdminTab>('coupons')
 const submitting = ref(false)
+const busyCouponIds = ref<Set<number>>(new Set())
+const busyStoreIds = ref<Set<number>>(new Set())
+const busyProductIds = ref<Set<number>>(new Set())
+
+let couponLoadSeq = 0
+let storeLoadSeq = 0
+let productLoadSeq = 0
+let recordLoadSeq = 0
+
+async function withBusyId<T>(target: Ref<Set<number>>, id: number, fn: () => Promise<T>): Promise<T | undefined> {
+  if (target.value.has(id)) return undefined
+  const next = new Set(target.value)
+  next.add(id)
+  target.value = next
+  try {
+    return await fn()
+  } finally {
+    const done = new Set(target.value)
+    done.delete(id)
+    target.value = done
+  }
+}
 
 const stats = ref<DashboardStats | null>(null)
 const coupons = ref<CouponAdmin[]>([])
@@ -1014,19 +1055,27 @@ async function loadDashboard() {
 }
 
 async function loadCoupons() {
-  coupons.value = await adminApi.listCoupons(couponKeyword.value, couponStatusFilter.value)
+  const seq = ++couponLoadSeq
+  const res = await adminApi.listCoupons(couponKeyword.value, couponStatusFilter.value)
+  if (seq === couponLoadSeq) coupons.value = res
 }
 
 async function loadStores() {
-  stores.value = await adminApi.listStores(storeKeyword.value, storeStatusFilter.value)
+  const seq = ++storeLoadSeq
+  const res = await adminApi.listStores(storeKeyword.value, storeStatusFilter.value)
+  if (seq === storeLoadSeq) stores.value = res
 }
 
 async function loadProducts() {
-  products.value = await adminApi.listProducts(productKeyword.value, productStatusFilter.value)
+  const seq = ++productLoadSeq
+  const res = await adminApi.listProducts(productKeyword.value, productStatusFilter.value)
+  if (seq === productLoadSeq) products.value = res
 }
 
 async function loadRecords() {
-  claimRecords.value = await adminApi.getClaimRecords(80)
+  const seq = ++recordLoadSeq
+  const res = await adminApi.getClaimRecords(80)
+  if (seq === recordLoadSeq) claimRecords.value = res
 }
 
 async function refreshAll() {
@@ -1042,6 +1091,26 @@ function switchTab(tab: AdminTab) {
   if (tab === 'records') {
     loadRecords().catch((err) => toast.error((err as Error).message))
   }
+}
+
+function syncCouponForm(coupon: CouponAdmin) {
+  editingCouponId.value = coupon.id
+  couponForm.title = coupon.title
+  couponForm.description = coupon.description
+  couponForm.couponType = coupon.couponType
+  couponForm.thresholdAmount = coupon.thresholdAmount
+  couponForm.discountValue = coupon.discountValue
+  couponForm.totalStock = coupon.totalStock
+  couponForm.remainingStock = coupon.remainingStock
+  couponForm.perUserLimit = coupon.perUserLimit
+  couponForm.startTime = coupon.startTime
+  couponForm.endTime = coupon.endTime
+  couponForm.status = coupon.status
+  couponForm.storeScope = coupon.storeScope
+  couponForm.productScope = coupon.productScope
+  couponForm.storeIds = [...coupon.storeIds]
+  couponForm.productIds = [...coupon.productIds]
+  couponForm.version = coupon.version
 }
 
 // Coupon Actions
@@ -1061,23 +1130,7 @@ async function openCouponModal(coupon?: CouponAdmin) {
   }
 
   if (coupon) {
-    editingCouponId.value = coupon.id
-    couponForm.title = coupon.title
-    couponForm.description = coupon.description
-    couponForm.couponType = coupon.couponType
-    couponForm.thresholdAmount = coupon.thresholdAmount
-    couponForm.discountValue = coupon.discountValue
-    couponForm.totalStock = coupon.totalStock
-    couponForm.remainingStock = coupon.remainingStock
-    couponForm.perUserLimit = coupon.perUserLimit
-    couponForm.startTime = coupon.startTime
-    couponForm.endTime = coupon.endTime
-    couponForm.status = coupon.status
-    couponForm.storeScope = coupon.storeScope
-    couponForm.productScope = coupon.productScope
-    couponForm.storeIds = [...coupon.storeIds]
-    couponForm.productIds = [...coupon.productIds]
-    couponForm.version = coupon.version
+    syncCouponForm(coupon)
   } else {
     editingCouponId.value = null
     const now = new Date()
@@ -1122,6 +1175,18 @@ async function submitCoupon() {
     showCouponModal.value = false
     await Promise.all([loadDashboard(), loadCoupons()])
   } catch (err) {
+    if (err instanceof ApiError && (err.code === 409 || err.status === 409)) {
+      const targetId = editingCouponId.value
+      await Promise.all([loadDashboard(), loadCoupons()])
+      if (targetId != null) {
+        const latest = coupons.value.find((c) => c.id === targetId)
+        if (latest) {
+          syncCouponForm(latest)
+          toast.error('优惠券已被其他操作修改，已为您自动刷新最新数据，请确认后再次保存')
+          return
+        }
+      }
+    }
     toast.error((err as Error).message)
   } finally {
     submitting.value = false
@@ -1129,25 +1194,33 @@ async function submitCoupon() {
 }
 
 async function toggleCouponStatus(c: CouponAdmin) {
-  const next: EntityStatus = c.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
-  try {
-    await adminApi.updateCouponStatus(c.id, next)
-    toast.success(next === 'ACTIVE' ? '已上架' : '已下架')
-    await Promise.all([loadDashboard(), loadCoupons()])
-  } catch (err) {
-    toast.error((err as Error).message)
-  }
+  await withBusyId(busyCouponIds, c.id, async () => {
+    const next: EntityStatus = c.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
+    try {
+      await adminApi.updateCouponStatus(c.id, next, c.version)
+      toast.success(next === 'ACTIVE' ? '已上架' : '已下架')
+      await Promise.all([loadDashboard(), loadCoupons()])
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === 409 || err.status === 409)) {
+        await Promise.all([loadDashboard(), loadCoupons()])
+      }
+      toast.error((err as Error).message)
+    }
+  })
 }
 
 async function removeCoupon(c: CouponAdmin) {
+  if (busyCouponIds.value.has(c.id)) return
   if (!window.confirm(`确定删除优惠券「${c.title}」吗？`)) return
-  try {
-    await adminApi.deleteCoupon(c.id)
-    toast.success('已删除优惠券')
-    await Promise.all([loadDashboard(), loadCoupons()])
-  } catch (err) {
-    toast.error((err as Error).message)
-  }
+  await withBusyId(busyCouponIds, c.id, async () => {
+    try {
+      await adminApi.deleteCoupon(c.id)
+      toast.success('已删除优惠券')
+      await Promise.all([loadDashboard(), loadCoupons()])
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  })
 }
 
 // Store Actions
@@ -1202,25 +1275,30 @@ async function submitStore() {
 }
 
 async function toggleStoreStatus(s: Store) {
-  const next: EntityStatus = s.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
-  try {
-    await adminApi.updateStoreStatus(s.id, next)
-    toast.success(next === 'ACTIVE' ? '已设为营业' : '已设为停业')
-    await Promise.all([loadDashboard(), loadStores()])
-  } catch (err) {
-    toast.error((err as Error).message)
-  }
+  await withBusyId(busyStoreIds, s.id, async () => {
+    const next: EntityStatus = s.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
+    try {
+      await adminApi.updateStoreStatus(s.id, next)
+      toast.success(next === 'ACTIVE' ? '已设为营业' : '已设为停业')
+      await Promise.all([loadDashboard(), loadStores()])
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  })
 }
 
 async function removeStore(s: Store) {
+  if (busyStoreIds.value.has(s.id)) return
   if (!window.confirm(`确定删除门店「${s.name}」吗？`)) return
-  try {
-    await adminApi.deleteStore(s.id)
-    toast.success('已删除门店')
-    await Promise.all([loadDashboard(), loadStores(), loadCoupons()])
-  } catch (err) {
-    toast.error((err as Error).message)
-  }
+  await withBusyId(busyStoreIds, s.id, async () => {
+    try {
+      await adminApi.deleteStore(s.id)
+      toast.success('已删除门店')
+      await Promise.all([loadDashboard(), loadStores(), loadCoupons()])
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  })
 }
 
 // Product Actions
@@ -1263,25 +1341,30 @@ async function submitProduct() {
 }
 
 async function toggleProductStatus(p: Product) {
-  const next: EntityStatus = p.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
-  try {
-    await adminApi.updateProductStatus(p.id, next)
-    toast.success(next === 'ACTIVE' ? '商品已上架' : '商品已下架')
-    await Promise.all([loadDashboard(), loadProducts()])
-  } catch (err) {
-    toast.error((err as Error).message)
-  }
+  await withBusyId(busyProductIds, p.id, async () => {
+    const next: EntityStatus = p.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
+    try {
+      await adminApi.updateProductStatus(p.id, next)
+      toast.success(next === 'ACTIVE' ? '商品已上架' : '商品已下架')
+      await Promise.all([loadDashboard(), loadProducts()])
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  })
 }
 
 async function removeProduct(p: Product) {
+  if (busyProductIds.value.has(p.id)) return
   if (!window.confirm(`确定删除商品「${p.name}」吗？`)) return
-  try {
-    await adminApi.deleteProduct(p.id)
-    toast.success('已删除商品')
-    await Promise.all([loadDashboard(), loadProducts(), loadCoupons()])
-  } catch (err) {
-    toast.error((err as Error).message)
-  }
+  await withBusyId(busyProductIds, p.id, async () => {
+    try {
+      await adminApi.deleteProduct(p.id)
+      toast.success('已删除商品')
+      await Promise.all([loadDashboard(), loadProducts(), loadCoupons()])
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  })
 }
 
 function formatDistance(meters: number) {

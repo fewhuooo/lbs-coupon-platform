@@ -25,7 +25,6 @@ import com.lbs.coupon.model.vo.UserCouponVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
@@ -35,6 +34,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -200,40 +200,75 @@ public class ConsumerLbsService {
                 ? null
                 : req.getIdempotencyKey().trim();
 
+        // Pre-lock idempotency fast-path
+        if (idempotencyKey != null) {
+            UserCouponVO existing = findAndVerifyIdempotentRecord(userId, couponId, idempotencyKey);
+            if (existing != null) {
+                enrichUserCouponScopeNames(List.of(existing));
+                return existing;
+            }
+        }
+
+        // Perform Redis GEO / candidate lookup OUTSIDE DB write transaction
+        List<GeoStoreMatch> nearbyMatches = storeGeoLocator.findNearbyActiveStores(req.getLat(), req.getLng(), radiusKm);
+        if (nearbyMatches.isEmpty()) {
+            throw new BusinessException("当前位置附近 " + formatRadius(radiusKm) + " 公里内没有可用门店，暂不可领取");
+        }
+
         // Acquire Redis distributed lock BEFORE transaction starts and release AFTER commit
         String lockToken = claimLockManager.tryLock(userId, couponId);
+        Long claimedId;
         try {
-            return transactionTemplate.execute(
-                    status -> doClaimInTransaction(couponId, userId, idempotencyKey, req, radiusKm));
-        } catch (DataIntegrityViolationException ex) {
             if (idempotencyKey != null) {
-                UserCouponVO replay = userCouponMapper.findVoByIdempotencyKey(userId, idempotencyKey);
-                if (replay != null) {
-                    enrichUserCouponScopeNames(List.of(replay));
-                    return replay;
+                UserCouponVO existingAfterLock = findAndVerifyIdempotentRecord(userId, couponId, idempotencyKey);
+                if (existingAfterLock != null) {
+                    enrichUserCouponScopeNames(List.of(existingAfterLock));
+                    return existingAfterLock;
                 }
             }
-            throw new BusinessException("领取过于频繁或已达到领取上限");
+
+            try {
+                claimedId = transactionTemplate.execute(
+                        status -> doClaimInTransaction(couponId, userId, idempotencyKey, req, nearbyMatches, radiusKm));
+            } catch (DataIntegrityViolationException ex) {
+                if (idempotencyKey != null) {
+                    UserCouponVO replay = findAndVerifyIdempotentRecord(userId, couponId, idempotencyKey);
+                    if (replay != null) {
+                        enrichUserCouponScopeNames(List.of(replay));
+                        return replay;
+                    }
+                }
+                throw new BusinessException(409, "领取过于频繁或已达到领取上限");
+            }
         } finally {
             claimLockManager.unlock(userId, couponId, lockToken);
         }
+
+        UserCouponVO vo = userCouponMapper.findVoById(claimedId);
+        enrichUserCouponScopeNames(List.of(vo));
+        return vo;
     }
 
-    private UserCouponVO doClaimInTransaction(
+    private UserCouponVO findAndVerifyIdempotentRecord(String userId, Long couponId, String idempotencyKey) {
+        UserCouponVO existing = userCouponMapper.findVoByIdempotencyKey(userId, idempotencyKey);
+        if (existing != null) {
+            if (!Objects.equals(existing.getCouponId(), couponId)) {
+                throw new BusinessException(409, "幂等键已用于其他优惠券，请勿跨券复用");
+            }
+            return existing;
+        }
+        return null;
+    }
+
+    private Long doClaimInTransaction(
             Long couponId,
             String userId,
             String idempotencyKey,
             ClaimCouponRequest req,
+            List<GeoStoreMatch> nearbyMatches,
             double radiusKm) {
-        if (idempotencyKey != null) {
-            UserCouponVO existingIdem = userCouponMapper.findVoByIdempotencyKey(userId, idempotencyKey);
-            if (existingIdem != null) {
-                enrichUserCouponScopeNames(List.of(existingIdem));
-                return existingIdem;
-            }
-        }
-
-        Coupon coupon = couponMapper.findById(couponId);
+        // Must be the first SQL statement so InnoDB locks the coupon row before creating a Read View
+        Coupon coupon = couponMapper.findByIdForUpdate(couponId);
         if (coupon == null) {
             throw new BusinessException(404, "优惠券不存在");
         }
@@ -245,6 +280,13 @@ public class ConsumerLbsService {
             throw new BusinessException("当前不在优惠券有效领取时间内");
         }
 
+        if (idempotencyKey != null) {
+            UserCouponVO existingIdem = findAndVerifyIdempotentRecord(userId, couponId, idempotencyKey);
+            if (existingIdem != null) {
+                return existingIdem.getId();
+            }
+        }
+
         if (ScopeType.SELECTED.name().equals(coupon.getProductScope())) {
             List<Long> boundProductIds = couponMapper.findProductIdsByCouponId(couponId);
             boolean hasActiveProduct = !boundProductIds.isEmpty() && productMapper.findByIds(boundProductIds).stream()
@@ -254,18 +296,38 @@ public class ConsumerLbsService {
             }
         }
 
-        // Re-verify LBS 5KM radius against active eligible stores on the backend
-        List<GeoStoreMatch> nearbyMatches = storeGeoLocator.findNearbyActiveStores(req.getLat(), req.getLng(), radiusKm);
-        GeoStoreMatch nearestMatch;
+        // Re-verify candidate nearby stores against live DB rows inside transaction (no Redis I/O)
+        List<GeoStoreMatch> scopedCandidates;
         if (ScopeType.ALL.name().equals(coupon.getStoreScope())) {
-            nearestMatch = nearbyMatches.isEmpty() ? null : nearbyMatches.get(0);
+            scopedCandidates = nearbyMatches;
         } else {
             Set<Long> boundStoreIds = new HashSet<>(couponMapper.findStoreIdsByCouponId(couponId));
-            nearestMatch = nearbyMatches.stream()
+            scopedCandidates = nearbyMatches.stream()
                     .filter(m -> boundStoreIds.contains(m.store().getId()))
-                    .findFirst()
-                    .orElse(null);
+                    .toList();
         }
+        List<Long> candidateIds = scopedCandidates.stream()
+                .map(m -> m.store().getId())
+                .distinct()
+                .toList();
+        if (candidateIds.isEmpty()) {
+            throw new BusinessException("当前位置附近 " + formatRadius(radiusKm) + " 公里内没有可用门店，暂不可领取");
+        }
+
+        double maxMeters = radiusKm * 1000.0;
+        Map<Long, Store> liveStoreMap = storeMapper.findByIds(candidateIds).stream()
+                .filter(s -> EntityStatus.ACTIVE.name().equals(s.getStatus()))
+                .collect(Collectors.toMap(Store::getId, Function.identity()));
+        GeoStoreMatch nearestMatch = candidateIds.stream()
+                .map(liveStoreMap::get)
+                .filter(Objects::nonNull)
+                .map(liveStore -> new GeoStoreMatch(
+                        liveStore,
+                        GeoUtils.haversineDistanceMeters(req.getLat(), req.getLng(), liveStore.getLat(), liveStore.getLng())))
+                .filter(match -> match.distanceMeters() <= maxMeters)
+                .min(Comparator.comparingDouble(GeoStoreMatch::distanceMeters)
+                        .thenComparing(m -> m.store().getId()))
+                .orElse(null);
         if (nearestMatch == null) {
             throw new BusinessException("当前位置附近 " + formatRadius(radiusKm) + " 公里内没有可用门店，暂不可领取");
         }
@@ -276,9 +338,12 @@ public class ConsumerLbsService {
             throw new BusinessException("已达到领取上限（每人限领 " + coupon.getPerUserLimit() + " 张）");
         }
 
-        int updated = couponMapper.decrementStockAtomically(couponId, now);
+        int updated = couponMapper.decrementStockAtomically(couponId, coupon.getVersion(), now);
         if (updated == 0) {
-            throw new BusinessException("优惠券已被领完");
+            if (coupon.getRemainingStock() <= 0) {
+                throw new BusinessException("优惠券已被领完");
+            }
+            throw new BusinessException(409, "优惠券状态已变更，请重试");
         }
 
         UserCoupon record = new UserCoupon();
@@ -301,9 +366,7 @@ public class ConsumerLbsService {
         record.setUsedAt(null);
         userCouponMapper.insert(record);
 
-        UserCouponVO vo = userCouponMapper.findVoById(record.getId());
-        enrichUserCouponScopeNames(List.of(vo));
-        return vo;
+        return record.getId();
     }
 
     public List<UserCouponVO> getMyCoupons(String userId) {
@@ -321,29 +384,31 @@ public class ConsumerLbsService {
         return list;
     }
 
-    @Transactional
     public UserCouponVO useCoupon(Long userCouponId, String userId) {
         if (userId == null || userId.isBlank()) {
             throw new BusinessException("userId 不能为空");
         }
-        UserCouponVO existing = userCouponMapper.findVoById(userCouponId);
-        if (existing == null) {
-            throw new BusinessException(404, "领券记录不存在");
-        }
-        if (!existing.getUserId().equals(userId.trim())) {
-            throw new BusinessException("无权操作他人的优惠券");
-        }
-        if (UserCouponStatus.USED.name().equals(existing.getStatus())) {
-            throw new BusinessException("这张券已经使用过了");
-        }
-        String now = TimeUtils.nowStr();
-        if (now.compareTo(existing.getStartTime()) < 0 || now.compareTo(existing.getEndTime()) > 0) {
-            throw new BusinessException("该优惠券尚未生效或已过期");
-        }
-        int updated = userCouponMapper.markAsUsed(userCouponId, userId.trim(), now);
-        if (updated == 0) {
-            throw new BusinessException("核销失败，优惠券状态已变更");
-        }
+        String trimmedUserId = userId.trim();
+        transactionTemplate.executeWithoutResult(status -> {
+            UserCouponVO existing = userCouponMapper.findVoById(userCouponId);
+            if (existing == null) {
+                throw new BusinessException(404, "领券记录不存在");
+            }
+            if (!existing.getUserId().equals(trimmedUserId)) {
+                throw new BusinessException("无权操作他人的优惠券");
+            }
+            if (UserCouponStatus.USED.name().equals(existing.getStatus())) {
+                throw new BusinessException("这张券已经使用过了");
+            }
+            String now = TimeUtils.nowStr();
+            if (now.compareTo(existing.getStartTime()) < 0 || now.compareTo(existing.getEndTime()) > 0) {
+                throw new BusinessException("该优惠券尚未生效或已过期");
+            }
+            int updated = userCouponMapper.markAsUsed(userCouponId, trimmedUserId, now);
+            if (updated == 0) {
+                throw new BusinessException("核销失败，优惠券状态已变更");
+            }
+        });
         UserCouponVO updatedVo = userCouponMapper.findVoById(userCouponId);
         enrichUserCouponScopeNames(List.of(updatedVo));
         return updatedVo;
@@ -357,10 +422,23 @@ public class ConsumerLbsService {
         Map<Long, List<Long>> storeMapping = loadMappingList(couponMapper.findAllCouponStoreMappings(couponIds));
         Map<Long, List<Long>> productMapping = loadMappingList(couponMapper.findAllCouponProductMappings(couponIds));
 
-        Map<Long, String> storeNameMap = storeMapper.findAll(null, null).stream()
-                .collect(Collectors.toMap(Store::getId, Store::getName));
-        Map<Long, String> productNameMap = productMapper.findAll(null, null).stream()
-                .collect(Collectors.toMap(Product::getId, Product::getName));
+        List<Long> allStoreIds = storeMapping.values().stream()
+                .flatMap(List::stream)
+                .distinct()
+                .toList();
+        List<Long> allProductIds = productMapping.values().stream()
+                .flatMap(List::stream)
+                .distinct()
+                .toList();
+
+        Map<Long, String> storeNameMap = allStoreIds.isEmpty()
+                ? Collections.emptyMap()
+                : storeMapper.findByIds(allStoreIds).stream()
+                        .collect(Collectors.toMap(Store::getId, Store::getName));
+        Map<Long, String> productNameMap = allProductIds.isEmpty()
+                ? Collections.emptyMap()
+                : productMapper.findByIds(allProductIds).stream()
+                        .collect(Collectors.toMap(Product::getId, Product::getName));
 
         for (UserCouponVO vo : records) {
             if (ScopeType.ALL.name().equals(vo.getStoreScope())) {
@@ -368,7 +446,7 @@ public class ConsumerLbsService {
             } else {
                 List<String> names = storeMapping.getOrDefault(vo.getCouponId(), List.of()).stream()
                         .map(storeNameMap::get)
-                        .filter(n -> n != null)
+                        .filter(Objects::nonNull)
                         .toList();
                 vo.setApplicableStoreNames(names);
             }
@@ -377,7 +455,7 @@ public class ConsumerLbsService {
             } else {
                 List<String> names = productMapping.getOrDefault(vo.getCouponId(), List.of()).stream()
                         .map(productNameMap::get)
-                        .filter(n -> n != null)
+                        .filter(Objects::nonNull)
                         .toList();
                 vo.setApplicableProductNames(names);
             }

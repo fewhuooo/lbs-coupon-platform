@@ -12,7 +12,10 @@ export const consumerApi = {
     return request<NearbyQueryResult>(`/api/consumer/coupons/nearby?${params.toString()}`)
   },
 
-  claimCoupon(couponId: number, payload: { userId: string; lat: number; lng: number; radiusKm: number }) {
+  claimCoupon(
+    couponId: number,
+    payload: { userId: string; lat: number; lng: number; radiusKm: number; idempotencyKey?: string },
+  ) {
     return request<UserCoupon>(`/api/consumer/coupons/${couponId}/claim`, {
       method: 'POST',
       body: JSON.stringify(payload),

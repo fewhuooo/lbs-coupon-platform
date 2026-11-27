@@ -79,6 +79,9 @@ public class CouponAdminService {
 
     @Transactional
     public CouponAdminVO update(Long id, CouponSaveRequest req) {
+        if (req.getVersion() == null) {
+            throw new BusinessException("更新优惠券必须携带版本号 version");
+        }
         Coupon existing = couponMapper.findById(id);
         if (existing == null) {
             throw new BusinessException(404, "优惠券不存在: " + id);
@@ -86,7 +89,7 @@ public class CouponAdminService {
         int claimedCount = userCouponMapper.countByCouponId(id);
         ValidatedCouponInput input = validateAndNormalize(req, false, existing, claimedCount);
 
-        int expectedVersion = req.getVersion() != null ? req.getVersion() : existing.getVersion();
+        int expectedVersion = req.getVersion();
         applyFields(existing, input);
         existing.setVersion(expectedVersion);
         existing.setUpdatedAt(TimeUtils.nowStr());
@@ -110,12 +113,25 @@ public class CouponAdminService {
 
     @Transactional
     public CouponAdminVO updateStatus(Long id, String status) {
+        return updateStatus(id, status, null);
+    }
+
+    @Transactional
+    public CouponAdminVO updateStatus(Long id, String status, Integer version) {
         Coupon existing = couponMapper.findById(id);
         if (existing == null) {
             throw new BusinessException(404, "优惠券不存在: " + id);
         }
         String normalized = EntityStatus.fromString(status, "优惠券状态").name();
-        couponMapper.updateStatus(id, normalized, TimeUtils.nowStr());
+        String now = TimeUtils.nowStr();
+        if (version != null) {
+            int updated = couponMapper.updateStatusWithOptimisticLock(id, normalized, version, now);
+            if (updated == 0) {
+                throw new BusinessException(409, "优惠券已被其他操作修改，请刷新后重试");
+            }
+        } else {
+            couponMapper.updateStatus(id, normalized, now);
+        }
         return getById(id);
     }
 
@@ -176,6 +192,7 @@ public class CouponAdminService {
         if (!isCreate && totalStock < claimedCount) {
             throw new BusinessException("总库存不能小于已领取数量（" + claimedCount + "）");
         }
+        int maxRemaining = totalStock - claimedCount;
 
         int remainingStock;
         if (req.getRemainingStock() != null) {
@@ -183,10 +200,10 @@ public class CouponAdminService {
         } else if (isCreate) {
             remainingStock = totalStock;
         } else {
-            remainingStock = Math.min(existing.getRemainingStock(), totalStock);
+            remainingStock = Math.min(existing.getRemainingStock(), maxRemaining);
         }
-        if (remainingStock < 0 || remainingStock > totalStock) {
-            throw new BusinessException("剩余库存必须在 0 到总库存之间");
+        if (remainingStock < 0 || remainingStock > maxRemaining) {
+            throw new BusinessException("剩余库存必须在 0 到 " + maxRemaining + " 之间（已领取 " + claimedCount + " 张）");
         }
 
         String status = (req.getStatus() == null || req.getStatus().isBlank())
