@@ -17,6 +17,7 @@ export interface Store {
   lat: number
   lng: number
   status: EntityStatus
+  version?: number
   createdAt: string
   updatedAt: string
 }
@@ -33,6 +34,7 @@ export interface Product {
   category: string
   price: number
   status: EntityStatus
+  version?: number
   createdAt: string
   updatedAt: string
 }
@@ -137,6 +139,7 @@ export interface StoreSavePayload {
   lat: number
   lng: number
   status?: EntityStatus
+  version?: number
 }
 
 export interface ProductSavePayload {
@@ -145,6 +148,7 @@ export interface ProductSavePayload {
   category: string
   price: number
   status?: EntityStatus
+  version?: number
 }
 
 export interface CouponSavePayload {

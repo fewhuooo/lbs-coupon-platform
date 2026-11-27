@@ -4,7 +4,7 @@
 <mapper namespace="com.lbs.coupon.mapper.StoreMapper">
 
     <select id="findAll" resultType="com.lbs.coupon.model.entity.Store">
-        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        SELECT id, name, address, city, lat, lng, status, version, created_at, updated_at
         FROM stores
         <where>
             <if test="keyword != null and keyword != ''">
@@ -19,13 +19,13 @@
     </select>
 
     <select id="findById" resultType="com.lbs.coupon.model.entity.Store">
-        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        SELECT id, name, address, city, lat, lng, status, version, created_at, updated_at
         FROM stores
         WHERE id = #{id}
     </select>
 
     <select id="findByIds" resultType="com.lbs.coupon.model.entity.Store">
-        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        SELECT id, name, address, city, lat, lng, status, version, created_at, updated_at
         FROM stores
         WHERE id IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">
@@ -35,7 +35,7 @@
     </select>
 
     <select id="findActiveInBoundingBox" resultType="com.lbs.coupon.model.entity.Store">
-        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        SELECT id, name, address, city, lat, lng, status, version, created_at, updated_at
         FROM stores
         WHERE status = 'ACTIVE'
           AND lat BETWEEN #{minLat} AND #{maxLat}
@@ -43,15 +43,15 @@
     </select>
 
     <select id="findAllActive" resultType="com.lbs.coupon.model.entity.Store">
-        SELECT id, name, address, city, lat, lng, status, created_at, updated_at
+        SELECT id, name, address, city, lat, lng, status, version, created_at, updated_at
         FROM stores
         WHERE status = 'ACTIVE'
         ORDER BY id ASC
     </select>
 
     <insert id="insert" parameterType="com.lbs.coupon.model.entity.Store">
-        INSERT INTO stores (name, address, city, lat, lng, status, created_at, updated_at)
-        VALUES (#{name}, #{address}, #{city}, #{lat}, #{lng}, #{status}, #{createdAt}, #{updatedAt})
+        INSERT INTO stores (name, address, city, lat, lng, status, version, created_at, updated_at)
+        VALUES (#{name}, #{address}, #{city}, #{lat}, #{lng}, #{status}, #{version}, #{createdAt}, #{updatedAt})
         <selectKey keyProperty="id" resultType="long" order="AFTER">
             <choose>
                 <when test="_databaseId == 'mysql'">SELECT LAST_INSERT_ID()</when>
@@ -68,14 +68,40 @@
             lat = #{lat},
             lng = #{lng},
             status = #{status},
+            version = version + 1,
             updated_at = #{updatedAt}
         WHERE id = #{id}
     </update>
 
+    <update id="updateWithOptimisticLock" parameterType="com.lbs.coupon.model.entity.Store">
+        UPDATE stores
+        SET name = #{name},
+            address = #{address},
+            city = #{city},
+            lat = #{lat},
+            lng = #{lng},
+            status = #{status},
+            version = version + 1,
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+          AND version = #{version}
+    </update>
+
     <update id="updateStatus">
         UPDATE stores
-        SET status = #{status}, updated_at = #{updatedAt}
+        SET status = #{status},
+            version = version + 1,
+            updated_at = #{updatedAt}
         WHERE id = #{id}
+    </update>
+
+    <update id="updateStatusWithOptimisticLock">
+        UPDATE stores
+        SET status = #{status},
+            version = version + 1,
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+          AND version = #{version}
     </update>
 
     <delete id="deleteById">

@@ -28,4 +28,6 @@ public class StoreSaveRequest {
     private Double lng;
 
     private String status;
+
+    private Integer version;
 }

@@ -48,6 +48,7 @@ public class ProductService {
         product.setCategory(req.getCategory().trim());
         product.setPrice(req.getPrice());
         product.setStatus(resolveStatus(req.getStatus(), EntityStatus.ACTIVE.name()));
+        product.setVersion(0);
         product.setCreatedAt(now);
         product.setUpdatedAt(now);
         productMapper.insert(product);
@@ -56,6 +57,9 @@ public class ProductService {
 
     @Transactional
     public Product update(Long id, ProductSaveRequest req) {
+        if (req.getVersion() == null) {
+            throw new BusinessException("更新商品必须携带版本号 version");
+        }
         Product existing = getById(id);
         String sku = req.getSku().trim();
         Product sameSku = productMapper.findBySku(sku);
@@ -69,20 +73,34 @@ public class ProductService {
         if (req.getStatus() != null && !req.getStatus().isBlank()) {
             existing.setStatus(EntityStatus.fromString(req.getStatus(), "商品状态").name());
         }
+        existing.setVersion(req.getVersion());
         existing.setUpdatedAt(TimeUtils.nowStr());
-        productMapper.update(existing);
-        return existing;
+        int updated = productMapper.updateWithOptimisticLock(existing);
+        if (updated == 0) {
+            throw new BusinessException(409, "商品已被其他操作修改，请刷新后重试");
+        }
+        return productMapper.findById(id);
     }
 
     @Transactional
     public Product updateStatus(Long id, String status) {
-        Product existing = getById(id);
+        return updateStatus(id, status, null);
+    }
+
+    @Transactional
+    public Product updateStatus(Long id, String status, Integer version) {
+        getById(id);
         String normalized = EntityStatus.fromString(status, "商品状态").name();
         String now = TimeUtils.nowStr();
-        productMapper.updateStatus(id, normalized, now);
-        existing.setStatus(normalized);
-        existing.setUpdatedAt(now);
-        return existing;
+        if (version != null) {
+            int updated = productMapper.updateStatusWithOptimisticLock(id, normalized, version, now);
+            if (updated == 0) {
+                throw new BusinessException(409, "商品已被其他操作修改，请刷新后重试");
+            }
+        } else {
+            productMapper.updateStatus(id, normalized, now);
+        }
+        return productMapper.findById(id);
     }
 
     @Transactional

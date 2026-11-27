@@ -17,22 +17,27 @@ import org.springframework.data.geo.Metrics;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * Redis GEO spatial index locator with atomic warm-up, eviction self-healing, striped sync, and DB fallback.
+ * Redis GEO spatial index locator with RWLock + distributed lock coordination,
+ * eviction self-healing, striped sync, and DB fallback.
  */
 @Slf4j
 @Primary
@@ -44,12 +49,18 @@ public class RedisGeoStoreLocator implements StoreGeoLocator, ApplicationRunner 
 
     public static final String GEO_KEY = "lbs:stores:geo";
     public static final String READY_KEY = "lbs:stores:geo:ready";
+    private static final String WARMUP_LOCK_KEY = "lbs:stores:geo:warmup:lock";
+    private static final String STORE_SYNC_LOCK_PREFIX = "lbs:stores:geo:sync:";
     private static final int STRIPE_COUNT = 64;
+    private static final DefaultRedisScript<Long> UNLOCK_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            Long.class
+    );
 
     private final StringRedisTemplate stringRedisTemplate;
     private final StoreMapper storeMapper;
     private final DbBoundingBoxGeoLocator dbFallbackLocator;
-    private final Object warmUpMonitor = new Object();
+    private final ReentrantReadWriteLock geoRwLock = new ReentrantReadWriteLock();
     private final Object[] syncStripes = createStripes();
 
     private static Object[] createStripes() {
@@ -62,40 +73,70 @@ public class RedisGeoStoreLocator implements StoreGeoLocator, ApplicationRunner 
 
     @Override
     public void run(ApplicationArguments args) {
-        warmUpGeoIndex();
+        warmUpGeoIndex(true);
     }
 
     public void warmUpGeoIndex() {
-        synchronized (warmUpMonitor) {
-            String tmpKey = null;
-            try {
-                List<Store> activeStores = storeMapper.findAllActive();
-                if (activeStores.isEmpty()) {
-                    stringRedisTemplate.delete(GEO_KEY);
-                    stringRedisTemplate.opsForValue().set(READY_KEY, "0");
-                    log.info("Redis GEO warm-up completed: 0 active stores");
+        warmUpGeoIndex(true);
+    }
+
+    private void warmUpGeoIndex(boolean waitIfLocked) {
+        geoRwLock.writeLock().lock();
+        String lockToken = null;
+        String tmpKey = null;
+        try {
+            String candidateToken = UUID.randomUUID().toString();
+            Boolean locked = stringRedisTemplate.opsForValue()
+                    .setIfAbsent(WARMUP_LOCK_KEY, candidateToken, Duration.ofSeconds(15));
+            if (Boolean.TRUE.equals(locked)) {
+                lockToken = candidateToken;
+            } else {
+                if (!waitIfLocked) {
                     return;
                 }
-                Map<String, Point> points = new HashMap<>();
-                for (Store store : activeStores) {
-                    points.put(String.valueOf(store.getId()), new Point(store.getLng(), store.getLat()));
-                }
-                tmpKey = GEO_KEY + ":tmp:" + UUID.randomUUID();
-                stringRedisTemplate.opsForGeo().add(tmpKey, points);
-                stringRedisTemplate.rename(tmpKey, GEO_KEY);
-                tmpKey = null;
-                stringRedisTemplate.opsForValue().set(READY_KEY, String.valueOf(activeStores.size()));
-                log.info("Redis GEO warm-up completed: {} active stores indexed into {}", activeStores.size(), GEO_KEY);
-            } catch (Exception ex) {
-                if (tmpKey != null) {
-                    try {
-                        stringRedisTemplate.delete(tmpKey);
-                    } catch (Exception ignored) {
-                        // Best-effort cleanup of temp key
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+                while (System.nanoTime() < deadline) {
+                    if (Boolean.TRUE.equals(stringRedisTemplate.hasKey(READY_KEY))) {
+                        return;
                     }
+                    Thread.sleep(50L);
                 }
-                log.warn("Redis GEO warm-up failed, queries will fall back to DB until Redis recovers: {}", ex.getMessage());
+                return;
             }
+
+            List<Store> activeStores = storeMapper.findAllActive();
+            if (activeStores.isEmpty()) {
+                stringRedisTemplate.delete(GEO_KEY);
+                stringRedisTemplate.opsForValue().set(READY_KEY, "0");
+                log.info("Redis GEO warm-up completed: 0 active stores");
+                return;
+            }
+            Map<String, Point> points = new HashMap<>();
+            for (Store store : activeStores) {
+                points.put(String.valueOf(store.getId()), new Point(store.getLng(), store.getLat()));
+            }
+            tmpKey = GEO_KEY + ":tmp:" + UUID.randomUUID();
+            stringRedisTemplate.opsForGeo().add(tmpKey, points);
+            stringRedisTemplate.rename(tmpKey, GEO_KEY);
+            tmpKey = null;
+            stringRedisTemplate.opsForValue().set(READY_KEY, String.valueOf(activeStores.size()));
+            log.info("Redis GEO warm-up completed: {} active stores indexed into {}", activeStores.size(), GEO_KEY);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ex) {
+            if (tmpKey != null) {
+                try {
+                    stringRedisTemplate.delete(tmpKey);
+                } catch (Exception ignored) {
+                    // Best-effort cleanup of temp key
+                }
+            }
+            log.warn("Redis GEO warm-up failed, queries will fall back to DB until Redis recovers: {}", ex.getMessage());
+        } finally {
+            if (lockToken != null) {
+                releaseDistributedLock(WARMUP_LOCK_KEY, lockToken);
+            }
+            geoRwLock.writeLock().unlock();
         }
     }
 
@@ -103,13 +144,9 @@ public class RedisGeoStoreLocator implements StoreGeoLocator, ApplicationRunner 
         if (Boolean.TRUE.equals(stringRedisTemplate.hasKey(READY_KEY))) {
             return;
         }
-        synchronized (warmUpMonitor) {
-            if (!Boolean.TRUE.equals(stringRedisTemplate.hasKey(READY_KEY))) {
-                warmUpGeoIndex();
-            }
-            if (!Boolean.TRUE.equals(stringRedisTemplate.hasKey(READY_KEY))) {
-                throw new IllegalStateException("Redis GEO index unavailable");
-            }
+        warmUpGeoIndex(true);
+        if (!Boolean.TRUE.equals(stringRedisTemplate.hasKey(READY_KEY))) {
+            throw new IllegalStateException("Redis GEO index unavailable");
         }
     }
 
@@ -159,25 +196,78 @@ public class RedisGeoStoreLocator implements StoreGeoLocator, ApplicationRunner 
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onStoreGeoChanged(StoreGeoChangedEvent event) {
-        Object stripe = syncStripes[Math.floorMod(Long.hashCode(event.storeId()), STRIPE_COUNT)];
-        synchronized (stripe) {
-            try {
-                String member = String.valueOf(event.storeId());
-                Store store = storeMapper.findById(event.storeId());
-                if (store != null && "ACTIVE".equals(store.getStatus())) {
-                    stringRedisTemplate.opsForGeo().add(GEO_KEY, new Point(store.getLng(), store.getLat()), member);
-                } else {
-                    stringRedisTemplate.opsForGeo().remove(GEO_KEY, member);
-                }
-                stringRedisTemplate.opsForValue().setIfAbsent(READY_KEY, "1");
-            } catch (Exception ex) {
-                log.warn("Failed to sync store {} to Redis GEO: {}", event.storeId(), ex.getMessage());
+        try {
+            // Never mark a partial single-store index as READY when Redis was cleared/evicted
+            if (!Boolean.TRUE.equals(stringRedisTemplate.hasKey(READY_KEY))) {
+                warmUpGeoIndex(true);
+                return;
             }
+        } catch (Exception ex) {
+            log.warn("Failed to check Redis GEO ready key before syncing store {}: {}", event.storeId(), ex.getMessage());
+            return;
+        }
+
+        geoRwLock.readLock().lock();
+        try {
+            Object stripe = syncStripes[Math.floorMod(Long.hashCode(event.storeId()), STRIPE_COUNT)];
+            synchronized (stripe) {
+                String storeLockKey = STORE_SYNC_LOCK_PREFIX + event.storeId();
+                String lockToken = acquireStoreSyncLock(storeLockKey);
+                try {
+                    String member = String.valueOf(event.storeId());
+                    Store store = storeMapper.findById(event.storeId());
+                    if (store != null && "ACTIVE".equals(store.getStatus())) {
+                        stringRedisTemplate.opsForGeo().add(GEO_KEY, new Point(store.getLng(), store.getLat()), member);
+                    } else {
+                        stringRedisTemplate.opsForGeo().remove(GEO_KEY, member);
+                    }
+                } finally {
+                    if (lockToken != null) {
+                        releaseDistributedLock(storeLockKey, lockToken);
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("Failed to sync store {} to Redis GEO: {}", event.storeId(), ex.getMessage());
+        } finally {
+            geoRwLock.readLock().unlock();
         }
     }
 
     @Scheduled(fixedDelayString = "${app.geo.reconcile-ms:300000}", initialDelayString = "${app.geo.reconcile-ms:300000}")
     public void scheduledReconcile() {
-        warmUpGeoIndex();
+        warmUpGeoIndex(false);
+    }
+
+    private String acquireStoreSyncLock(String lockKey) {
+        String token = UUID.randomUUID().toString();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(300L);
+        while (true) {
+            try {
+                Boolean locked = stringRedisTemplate.opsForValue().setIfAbsent(lockKey, token, Duration.ofSeconds(5));
+                if (Boolean.TRUE.equals(locked)) {
+                    return token;
+                }
+            } catch (Exception ex) {
+                return null;
+            }
+            if (System.nanoTime() >= deadline) {
+                return null;
+            }
+            try {
+                Thread.sleep(25L);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+    }
+
+    private void releaseDistributedLock(String lockKey, String token) {
+        try {
+            stringRedisTemplate.execute(UNLOCK_SCRIPT, List.of(lockKey), token);
+        } catch (Exception ex) {
+            log.debug("Failed to unlock Redis key {}: {}", lockKey, ex.getMessage());
+        }
     }
 }

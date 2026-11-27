@@ -77,10 +77,10 @@ export const adminApi = {
     })
   },
 
-  updateStoreStatus(id: number, status: EntityStatus) {
+  updateStoreStatus(id: number, status: EntityStatus, version?: number) {
     return request<Store>(`/api/admin/stores/${id}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(version !== undefined ? { status, version } : { status }),
     })
   },
 
@@ -111,10 +111,10 @@ export const adminApi = {
     })
   },
 
-  updateProductStatus(id: number, status: EntityStatus) {
+  updateProductStatus(id: number, status: EntityStatus, version?: number) {
     return request<Product>(`/api/admin/products/${id}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(version !== undefined ? { status, version } : { status }),
     })
   },
 

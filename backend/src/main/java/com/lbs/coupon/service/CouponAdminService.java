@@ -14,9 +14,12 @@ import com.lbs.coupon.model.enums.CouponType;
 import com.lbs.coupon.model.enums.EntityStatus;
 import com.lbs.coupon.model.enums.ScopeType;
 import com.lbs.coupon.model.vo.CouponAdminVO;
+import com.lbs.coupon.stock.CouponStockChangedEvent;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -25,6 +28,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -36,6 +40,8 @@ public class CouponAdminService {
     private final StoreMapper storeMapper;
     private final ProductMapper productMapper;
     private final UserCouponMapper userCouponMapper;
+    private final TransactionTemplate transactionTemplate;
+    private final ApplicationEventPublisher eventPublisher;
 
     public List<CouponAdminVO> listAll(String keyword, String status) {
         String normalizedStatus = (status == null || status.isBlank())
@@ -56,82 +62,87 @@ public class CouponAdminService {
         return enrichCoupons(List.of(coupon)).get(0);
     }
 
-    @Transactional
     public CouponAdminVO create(CouponSaveRequest req) {
         ValidatedCouponInput input = validateAndNormalize(req, true, null, 0);
-        String now = TimeUtils.nowStr();
+        Long createdId = transactionTemplate.execute(txStatus -> {
+            String now = TimeUtils.nowStr();
+            Coupon coupon = new Coupon();
+            applyFields(coupon, input);
+            coupon.setVersion(0);
+            coupon.setCreatedAt(now);
+            coupon.setUpdatedAt(now);
+            couponMapper.insert(coupon);
 
-        Coupon coupon = new Coupon();
-        applyFields(coupon, input);
-        coupon.setVersion(0);
-        coupon.setCreatedAt(now);
-        coupon.setUpdatedAt(now);
-        couponMapper.insert(coupon);
-
-        if (ScopeType.SELECTED.name().equals(coupon.getStoreScope()) && !input.storeIds().isEmpty()) {
-            couponMapper.insertCouponStores(coupon.getId(), input.storeIds());
-        }
-        if (ScopeType.SELECTED.name().equals(coupon.getProductScope()) && !input.productIds().isEmpty()) {
-            couponMapper.insertCouponProducts(coupon.getId(), input.productIds());
-        }
-        return getById(coupon.getId());
+            if (ScopeType.SELECTED.name().equals(coupon.getStoreScope()) && !input.storeIds().isEmpty()) {
+                couponMapper.insertCouponStores(coupon.getId(), input.storeIds());
+            }
+            if (ScopeType.SELECTED.name().equals(coupon.getProductScope()) && !input.productIds().isEmpty()) {
+                couponMapper.insertCouponProducts(coupon.getId(), input.productIds());
+            }
+            eventPublisher.publishEvent(new CouponStockChangedEvent(coupon.getId()));
+            return coupon.getId();
+        });
+        return getById(createdId);
     }
 
-    @Transactional
     public CouponAdminVO update(Long id, CouponSaveRequest req) {
         if (req.getVersion() == null) {
             throw new BusinessException("更新优惠券必须携带版本号 version");
         }
-        Coupon existing = couponMapper.findById(id);
-        if (existing == null) {
-            throw new BusinessException(404, "优惠券不存在: " + id);
-        }
-        int claimedCount = userCouponMapper.countByCouponId(id);
-        ValidatedCouponInput input = validateAndNormalize(req, false, existing, claimedCount);
+        transactionTemplate.executeWithoutResult(txStatus -> {
+            Coupon existing = couponMapper.findById(id);
+            if (existing == null) {
+                throw new BusinessException(404, "优惠券不存在: " + id);
+            }
+            int claimedCount = userCouponMapper.countByCouponId(id);
+            ValidatedCouponInput input = validateAndNormalize(req, false, existing, claimedCount);
 
-        int expectedVersion = req.getVersion();
-        applyFields(existing, input);
-        existing.setVersion(expectedVersion);
-        existing.setUpdatedAt(TimeUtils.nowStr());
+            int expectedVersion = req.getVersion();
+            applyFields(existing, input);
+            existing.setVersion(expectedVersion);
+            existing.setUpdatedAt(TimeUtils.nowStr());
 
-        int updated = couponMapper.updateWithOptimisticLock(existing);
-        if (updated == 0) {
-            throw new BusinessException(409, "优惠券已被其他操作修改，请刷新后重试");
-        }
+            int updated = couponMapper.updateWithOptimisticLock(existing);
+            if (updated == 0) {
+                throw new BusinessException(409, "优惠券已被其他操作修改，请刷新后重试");
+            }
 
-        couponMapper.deleteCouponStores(id);
-        if (ScopeType.SELECTED.name().equals(existing.getStoreScope()) && !input.storeIds().isEmpty()) {
-            couponMapper.insertCouponStores(id, input.storeIds());
-        }
+            couponMapper.deleteCouponStores(id);
+            if (ScopeType.SELECTED.name().equals(existing.getStoreScope()) && !input.storeIds().isEmpty()) {
+                couponMapper.insertCouponStores(id, input.storeIds());
+            }
 
-        couponMapper.deleteCouponProducts(id);
-        if (ScopeType.SELECTED.name().equals(existing.getProductScope()) && !input.productIds().isEmpty()) {
-            couponMapper.insertCouponProducts(id, input.productIds());
-        }
+            couponMapper.deleteCouponProducts(id);
+            if (ScopeType.SELECTED.name().equals(existing.getProductScope()) && !input.productIds().isEmpty()) {
+                couponMapper.insertCouponProducts(id, input.productIds());
+            }
+            eventPublisher.publishEvent(new CouponStockChangedEvent(id));
+        });
         return getById(id);
     }
 
-    @Transactional
     public CouponAdminVO updateStatus(Long id, String status) {
         return updateStatus(id, status, null);
     }
 
-    @Transactional
     public CouponAdminVO updateStatus(Long id, String status, Integer version) {
-        Coupon existing = couponMapper.findById(id);
-        if (existing == null) {
-            throw new BusinessException(404, "优惠券不存在: " + id);
-        }
         String normalized = EntityStatus.fromString(status, "优惠券状态").name();
-        String now = TimeUtils.nowStr();
-        if (version != null) {
-            int updated = couponMapper.updateStatusWithOptimisticLock(id, normalized, version, now);
-            if (updated == 0) {
-                throw new BusinessException(409, "优惠券已被其他操作修改，请刷新后重试");
+        transactionTemplate.executeWithoutResult(txStatus -> {
+            Coupon existing = couponMapper.findById(id);
+            if (existing == null) {
+                throw new BusinessException(404, "优惠券不存在: " + id);
             }
-        } else {
-            couponMapper.updateStatus(id, normalized, now);
-        }
+            String now = TimeUtils.nowStr();
+            if (version != null) {
+                int updated = couponMapper.updateStatusWithOptimisticLock(id, normalized, version, now);
+                if (updated == 0) {
+                    throw new BusinessException(409, "优惠券已被其他操作修改，请刷新后重试");
+                }
+            } else {
+                couponMapper.updateStatus(id, normalized, now);
+            }
+            eventPublisher.publishEvent(new CouponStockChangedEvent(id));
+        });
         return getById(id);
     }
 
@@ -145,6 +156,7 @@ public class CouponAdminService {
             throw new BusinessException("该优惠券已有用户领取记录，禁止删除，请改为下架");
         }
         couponMapper.deleteById(id);
+        eventPublisher.publishEvent(new CouponStockChangedEvent(id));
     }
 
     private void applyFields(Coupon coupon, ValidatedCouponInput input) {
@@ -270,12 +282,25 @@ public class CouponAdminService {
             productIdMap.computeIfAbsent(row.getCouponId(), k -> new ArrayList<>()).add(row.getTargetId());
         }
 
-        Map<Long, Store> storeById = storeMapper.findAll(null, null).stream()
-                .collect(Collectors.toMap(Store::getId, Function.identity()));
-        Map<Long, Product> productById = productMapper.findAll(null, null).stream()
-                .collect(Collectors.toMap(Product::getId, Function.identity()));
+        List<Long> allStoreIds = storeIdMap.values().stream()
+                .flatMap(List::stream)
+                .distinct()
+                .toList();
+        List<Long> allProductIds = productIdMap.values().stream()
+                .flatMap(List::stream)
+                .distinct()
+                .toList();
 
-        Map<Long, Integer> claimedMap = userCouponMapper.countAllGroupedByCoupon().stream()
+        Map<Long, Store> storeById = allStoreIds.isEmpty()
+                ? Collections.emptyMap()
+                : storeMapper.findByIds(allStoreIds).stream()
+                        .collect(Collectors.toMap(Store::getId, Function.identity()));
+        Map<Long, Product> productById = allProductIds.isEmpty()
+                ? Collections.emptyMap()
+                : productMapper.findByIds(allProductIds).stream()
+                        .collect(Collectors.toMap(Product::getId, Function.identity()));
+
+        Map<Long, Integer> claimedMap = userCouponMapper.countByCouponIds(couponIds).stream()
                 .collect(Collectors.toMap(UserCouponMapper.CouponCountRow::getCouponId, UserCouponMapper.CouponCountRow::getCnt));
 
         return coupons.stream().map(c -> {
@@ -300,11 +325,11 @@ public class CouponAdminService {
 
             List<Long> sIds = storeIdMap.getOrDefault(c.getId(), Collections.emptyList());
             vo.setStoreIds(sIds);
-            vo.setStores(sIds.stream().map(storeById::get).filter(s -> s != null).toList());
+            vo.setStores(sIds.stream().map(storeById::get).filter(Objects::nonNull).toList());
 
             List<Long> pIds = productIdMap.getOrDefault(c.getId(), Collections.emptyList());
             vo.setProductIds(pIds);
-            vo.setProducts(pIds.stream().map(productById::get).filter(p -> p != null).toList());
+            vo.setProducts(pIds.stream().map(productById::get).filter(Objects::nonNull).toList());
 
             vo.setClaimedCount(claimedMap.getOrDefault(c.getId(), 0));
             return vo;

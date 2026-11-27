@@ -989,4 +989,127 @@ class LbsCouponIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].status").value("USED"));
     }
+
+    @Test
+    @Order(17)
+    void testStoreAndProductOptimisticLocking() throws Exception {
+        String storeBody = objectMapper.writeValueAsString(Map.of(
+                "name", "版本校验临时门店",
+                "address", "天河区临时测试路1号",
+                "city", "广州市",
+                "lat", 23.1300,
+                "lng", 113.3200,
+                "status", "ACTIVE"
+        ));
+        MvcResult storeRes = mockMvc.perform(post("/api/admin/stores")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(storeBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(0))
+                .andReturn();
+        long tempStoreId = objectMapper.readTree(storeRes.getResponse().getContentAsString()).get("data").get("id").asLong();
+
+        // Missing version on PUT store -> 400
+        mockMvc.perform(put("/api/admin/stores/" + tempStoreId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(storeBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // Valid version=0 -> 200 & version=1
+        String storeUpdate0 = objectMapper.writeValueAsString(Map.of(
+                "name", "版本校验临时门店-v1",
+                "address", "天河区临时测试路1号",
+                "city", "广州市",
+                "lat", 23.1300,
+                "lng", 113.3200,
+                "status", "ACTIVE",
+                "version", 0
+        ));
+        mockMvc.perform(put("/api/admin/stores/" + tempStoreId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(storeUpdate0))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(1));
+
+        // Stale version=0 on PUT store -> 409
+        mockMvc.perform(put("/api/admin/stores/" + tempStoreId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(storeUpdate0))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+
+        // Stale version=0 on PATCH store status -> 409, valid version=1 -> 200 & version=2
+        mockMvc.perform(patch("/api/admin/stores/" + tempStoreId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"INACTIVE\",\"version\":0}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+
+        mockMvc.perform(patch("/api/admin/stores/" + tempStoreId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"INACTIVE\",\"version\":1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(2));
+
+        mockMvc.perform(delete("/api/admin/stores/" + tempStoreId))
+                .andExpect(status().isOk());
+
+        // Product optimistic locking check
+        String prodBody = objectMapper.writeValueAsString(Map.of(
+                "name", "版本校验临时商品",
+                "sku", "SKU-VER-01",
+                "category", "广式茶饮",
+                "price", 18.0,
+                "status", "ACTIVE"
+        ));
+        MvcResult prodRes = mockMvc.perform(post("/api/admin/products")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(prodBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(0))
+                .andReturn();
+        long tempProdId = objectMapper.readTree(prodRes.getResponse().getContentAsString()).get("data").get("id").asLong();
+
+        mockMvc.perform(put("/api/admin/products/" + tempProdId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(prodBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        String prodUpdate0 = objectMapper.writeValueAsString(Map.of(
+                "name", "版本校验临时商品-v1",
+                "sku", "SKU-VER-01",
+                "category", "广式茶饮",
+                "price", 19.0,
+                "status", "ACTIVE",
+                "version", 0
+        ));
+        mockMvc.perform(put("/api/admin/products/" + tempProdId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(prodUpdate0))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(1));
+
+        mockMvc.perform(put("/api/admin/products/" + tempProdId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(prodUpdate0))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+
+        mockMvc.perform(patch("/api/admin/products/" + tempProdId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"INACTIVE\",\"version\":0}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+
+        mockMvc.perform(patch("/api/admin/products/" + tempProdId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"INACTIVE\",\"version\":1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(2));
+
+        mockMvc.perform(delete("/api/admin/products/" + tempProdId))
+                .andExpect(status().isOk());
+    }
 }

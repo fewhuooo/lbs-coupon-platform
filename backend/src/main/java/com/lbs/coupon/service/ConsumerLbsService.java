@@ -22,6 +22,7 @@ import com.lbs.coupon.model.vo.NearbyCouponVO;
 import com.lbs.coupon.model.vo.NearbyQueryResultVO;
 import com.lbs.coupon.model.vo.StoreWithDistanceVO;
 import com.lbs.coupon.model.vo.UserCouponVO;
+import com.lbs.coupon.stock.CouponStockGate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -49,11 +50,11 @@ public class ConsumerLbsService {
     private final CouponMapper couponMapper;
     private final UserCouponMapper userCouponMapper;
     private final ClaimLockManager claimLockManager;
+    private final CouponStockGate couponStockGate;
     private final TransactionTemplate transactionTemplate;
 
     public NearbyQueryResultVO queryNearbyCoupons(double lat, double lng, double radiusKm, String userId) {
         validateCoordinates(lat, lng, radiusKm);
-        double maxMeters = radiusKm * 1000.0;
 
         // Pluggable two-phase or Redis GEO store lookup for strict <= radiusKm active stores
         List<GeoStoreMatch> nearbyMatches = storeGeoLocator.findNearbyActiveStores(lat, lng, radiusKm);
@@ -61,12 +62,21 @@ public class ConsumerLbsService {
                 .map(m -> toStoreDistanceVo(m.store(), m.distanceMeters(), true))
                 .toList();
 
-        // Annotate all ACTIVE stores with distance so map UI can show in-range vs out-of-range pins
+        Map<Long, Double> nearbyDistMap = nearbyMatches.stream()
+                .collect(Collectors.toMap(
+                        m -> m.store().getId(),
+                        GeoStoreMatch::distanceMeters,
+                        Math::min));
+
+        // Annotate all ACTIVE stores keeping inRange synchronized with nearbyMatches snapshot
         List<Store> allActiveStores = storeMapper.findAllActive();
         List<StoreWithDistanceVO> allStoreVos = allActiveStores.stream()
                 .map(s -> {
-                    double dist = GeoUtils.haversineDistanceMeters(lat, lng, s.getLat(), s.getLng());
-                    return toStoreDistanceVo(s, dist, dist <= maxMeters);
+                    Double matchedDist = nearbyDistMap.get(s.getId());
+                    double dist = matchedDist != null
+                            ? matchedDist
+                            : GeoUtils.haversineDistanceMeters(lat, lng, s.getLat(), s.getLng());
+                    return toStoreDistanceVo(s, dist, matchedDist != null);
                 })
                 .sorted(Comparator.comparingDouble(StoreWithDistanceVO::getDistanceMeters)
                         .thenComparing(StoreWithDistanceVO::getId))
@@ -215,7 +225,7 @@ public class ConsumerLbsService {
             throw new BusinessException("当前位置附近 " + formatRadius(radiusKm) + " 公里内没有可用门店，暂不可领取");
         }
 
-        // Acquire Redis distributed lock BEFORE transaction starts and release AFTER commit
+        // Acquire Redis distributed lock BEFORE reserving stock & starting transaction
         String lockToken = claimLockManager.tryLock(userId, couponId);
         Long claimedId;
         try {
@@ -227,9 +237,30 @@ public class ConsumerLbsService {
                 }
             }
 
+            CouponStockGate.ReserveResult reserveResult = couponStockGate.tryReserve(couponId, () -> {
+                Coupon c = couponMapper.findById(couponId);
+                if (c == null || !EntityStatus.ACTIVE.name().equals(c.getStatus())) {
+                    return null;
+                }
+                return c.getRemainingStock();
+            });
+            if (reserveResult == CouponStockGate.ReserveResult.SOLD_OUT) {
+                throw new BusinessException("优惠券已被领完");
+            }
+
+            boolean reserved = (reserveResult == CouponStockGate.ReserveResult.RESERVED);
+            boolean committedNewClaim = false;
             try {
-                claimedId = transactionTemplate.execute(
+                ClaimTxResult txResult = transactionTemplate.execute(
                         status -> doClaimInTransaction(couponId, userId, idempotencyKey, req, nearbyMatches, radiusKm));
+                committedNewClaim = txResult.newlyInserted();
+                claimedId = txResult.userCouponId();
+            } catch (BusinessException ex) {
+                if (reserved && "优惠券已被领完".equals(ex.getMessage())) {
+                    couponStockGate.markSoldOut(couponId);
+                    reserved = false;
+                }
+                throw ex;
             } catch (DataIntegrityViolationException ex) {
                 if (idempotencyKey != null) {
                     UserCouponVO replay = findAndVerifyIdempotentRecord(userId, couponId, idempotencyKey);
@@ -239,6 +270,10 @@ public class ConsumerLbsService {
                     }
                 }
                 throw new BusinessException(409, "领取过于频繁或已达到领取上限");
+            } finally {
+                if (reserved && !committedNewClaim) {
+                    couponStockGate.release(couponId);
+                }
             }
         } finally {
             claimLockManager.unlock(userId, couponId, lockToken);
@@ -260,7 +295,10 @@ public class ConsumerLbsService {
         return null;
     }
 
-    private Long doClaimInTransaction(
+    private record ClaimTxResult(Long userCouponId, boolean newlyInserted) {
+    }
+
+    private ClaimTxResult doClaimInTransaction(
             Long couponId,
             String userId,
             String idempotencyKey,
@@ -283,7 +321,7 @@ public class ConsumerLbsService {
         if (idempotencyKey != null) {
             UserCouponVO existingIdem = findAndVerifyIdempotentRecord(userId, couponId, idempotencyKey);
             if (existingIdem != null) {
-                return existingIdem.getId();
+                return new ClaimTxResult(existingIdem.getId(), false);
             }
         }
 
@@ -366,7 +404,7 @@ public class ConsumerLbsService {
         record.setUsedAt(null);
         userCouponMapper.insert(record);
 
-        return record.getId();
+        return new ClaimTxResult(record.getId(), true);
     }
 
     public List<UserCouponVO> getMyCoupons(String userId) {

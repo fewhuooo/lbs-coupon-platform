@@ -24,4 +24,6 @@ public class ProductSaveRequest {
     private BigDecimal price;
 
     private String status;
+
+    private Integer version;
 }

@@ -4,7 +4,7 @@
 <mapper namespace="com.lbs.coupon.mapper.ProductMapper">
 
     <select id="findAll" resultType="com.lbs.coupon.model.entity.Product">
-        SELECT id, name, sku, category, price, status, created_at, updated_at
+        SELECT id, name, sku, category, price, status, version, created_at, updated_at
         FROM products
         <where>
             <if test="keyword != null and keyword != ''">
@@ -19,19 +19,19 @@
     </select>
 
     <select id="findById" resultType="com.lbs.coupon.model.entity.Product">
-        SELECT id, name, sku, category, price, status, created_at, updated_at
+        SELECT id, name, sku, category, price, status, version, created_at, updated_at
         FROM products
         WHERE id = #{id}
     </select>
 
     <select id="findBySku" resultType="com.lbs.coupon.model.entity.Product">
-        SELECT id, name, sku, category, price, status, created_at, updated_at
+        SELECT id, name, sku, category, price, status, version, created_at, updated_at
         FROM products
         WHERE sku = #{sku}
     </select>
 
     <select id="findByIds" resultType="com.lbs.coupon.model.entity.Product">
-        SELECT id, name, sku, category, price, status, created_at, updated_at
+        SELECT id, name, sku, category, price, status, version, created_at, updated_at
         FROM products
         WHERE id IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">
@@ -41,15 +41,15 @@
     </select>
 
     <select id="findAllActive" resultType="com.lbs.coupon.model.entity.Product">
-        SELECT id, name, sku, category, price, status, created_at, updated_at
+        SELECT id, name, sku, category, price, status, version, created_at, updated_at
         FROM products
         WHERE status = 'ACTIVE'
         ORDER BY id ASC
     </select>
 
     <insert id="insert" parameterType="com.lbs.coupon.model.entity.Product">
-        INSERT INTO products (name, sku, category, price, status, created_at, updated_at)
-        VALUES (#{name}, #{sku}, #{category}, #{price}, #{status}, #{createdAt}, #{updatedAt})
+        INSERT INTO products (name, sku, category, price, status, version, created_at, updated_at)
+        VALUES (#{name}, #{sku}, #{category}, #{price}, #{status}, #{version}, #{createdAt}, #{updatedAt})
         <selectKey keyProperty="id" resultType="long" order="AFTER">
             <choose>
                 <when test="_databaseId == 'mysql'">SELECT LAST_INSERT_ID()</when>
@@ -65,14 +65,39 @@
             category = #{category},
             price = #{price},
             status = #{status},
+            version = version + 1,
             updated_at = #{updatedAt}
         WHERE id = #{id}
     </update>
 
+    <update id="updateWithOptimisticLock" parameterType="com.lbs.coupon.model.entity.Product">
+        UPDATE products
+        SET name = #{name},
+            sku = #{sku},
+            category = #{category},
+            price = #{price},
+            status = #{status},
+            version = version + 1,
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+          AND version = #{version}
+    </update>
+
     <update id="updateStatus">
         UPDATE products
-        SET status = #{status}, updated_at = #{updatedAt}
+        SET status = #{status},
+            version = version + 1,
+            updated_at = #{updatedAt}
         WHERE id = #{id}
+    </update>
+
+    <update id="updateStatusWithOptimisticLock">
+        UPDATE products
+        SET status = #{status},
+            version = version + 1,
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+          AND version = #{version}
     </update>
 
     <delete id="deleteById">

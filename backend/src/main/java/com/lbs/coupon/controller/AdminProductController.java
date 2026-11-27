@@ -50,7 +50,8 @@ public class AdminProductController {
     public ApiResponse<Product> updateStatus(
             @PathVariable Long id,
             @Valid @RequestBody StatusUpdateRequest request) {
-        return ApiResponse.success("商品状态已更新", productService.updateStatus(id, request.getStatus()));
+        return ApiResponse.success("商品状态已更新",
+                productService.updateStatus(id, request.getStatus(), request.getVersion()));
     }
 
     @DeleteMapping("/{id}")

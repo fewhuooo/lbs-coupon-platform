@@ -984,6 +984,8 @@ const showCouponModal = ref(false)
 const editingCouponId = ref<number | null>(null)
 const storePickerFilter = ref('')
 const productPickerFilter = ref('')
+let couponModalSeq = 0
+let storeModalSeq = 0
 const couponForm = reactive<CouponSavePayload>({
   title: '',
   description: '',
@@ -1013,6 +1015,7 @@ const storeForm = reactive<StoreSavePayload & { status: EntityStatus }>({
   lat: 23.132,
   lng: 113.3245,
   status: 'ACTIVE',
+  version: undefined,
 })
 
 // Product Modal
@@ -1024,6 +1027,7 @@ const productForm = reactive<ProductSavePayload & { status: EntityStatus }>({
   category: '广式茶饮',
   price: 24,
   status: 'ACTIVE',
+  version: undefined,
 })
 
 const filteredStoresForPicker = computed(() => {
@@ -1115,6 +1119,7 @@ function syncCouponForm(coupon: CouponAdmin) {
 
 // Coupon Actions
 async function openCouponModal(coupon?: CouponAdmin) {
+  const modalSeq = ++couponModalSeq
   storePickerFilter.value = ''
   productPickerFilter.value = ''
   try {
@@ -1122,10 +1127,13 @@ async function openCouponModal(coupon?: CouponAdmin) {
       adminApi.listStores(),
       adminApi.listProducts(),
     ])
+    if (modalSeq !== couponModalSeq) return
     pickerStores.value = allStores
     pickerProducts.value = allProducts
   } catch (err) {
-    toast.error((err as Error).message)
+    if (modalSeq === couponModalSeq) {
+      toast.error((err as Error).message)
+    }
     return
   }
 
@@ -1223,21 +1231,30 @@ async function removeCoupon(c: CouponAdmin) {
   })
 }
 
+function syncStoreForm(store: Store) {
+  editingStoreId.value = store.id
+  storeForm.name = store.name
+  storeForm.address = store.address
+  storeForm.city = store.city
+  storeForm.lat = store.lat
+  storeForm.lng = store.lng
+  storeForm.status = store.status
+  storeForm.version = store.version
+}
+
 // Store Actions
 async function openStoreModal(store?: Store) {
+  const modalSeq = ++storeModalSeq
   try {
-    pickerStores.value = await adminApi.listStores()
+    const latestStores = await adminApi.listStores()
+    if (modalSeq !== storeModalSeq) return
+    pickerStores.value = latestStores
   } catch {
+    if (modalSeq !== storeModalSeq) return
     pickerStores.value = stores.value
   }
   if (store) {
-    editingStoreId.value = store.id
-    storeForm.name = store.name
-    storeForm.address = store.address
-    storeForm.city = store.city
-    storeForm.lat = store.lat
-    storeForm.lng = store.lng
-    storeForm.status = store.status
+    syncStoreForm(store)
   } else {
     editingStoreId.value = null
     storeForm.name = ''
@@ -1246,6 +1263,7 @@ async function openStoreModal(store?: Store) {
     storeForm.lat = 23.132
     storeForm.lng = 113.3245
     storeForm.status = 'ACTIVE'
+    storeForm.version = undefined
   }
   showStoreModal.value = true
 }
@@ -1258,16 +1276,30 @@ function onStoreMapPick(pos: { lat: number; lng: number }) {
 async function submitStore() {
   submitting.value = true
   try {
+    const payload = { ...storeForm }
     if (!editingStoreId.value) {
-      await adminApi.createStore({ ...storeForm })
+      delete payload.version
+      await adminApi.createStore(payload)
       toast.success('门店创建成功')
     } else {
-      await adminApi.updateStore(editingStoreId.value, { ...storeForm })
+      await adminApi.updateStore(editingStoreId.value, payload)
       toast.success('门店更新成功')
     }
     showStoreModal.value = false
     await Promise.all([loadDashboard(), loadStores(), loadCoupons()])
   } catch (err) {
+    if (err instanceof ApiError && (err.code === 409 || err.status === 409)) {
+      const targetId = editingStoreId.value
+      await Promise.all([loadDashboard(), loadStores()])
+      if (targetId != null) {
+        const latest = stores.value.find((s) => s.id === targetId)
+        if (latest) {
+          syncStoreForm(latest)
+          toast.error('门店已被其他操作修改，已为您自动刷新最新数据，请确认后再次保存')
+          return
+        }
+      }
+    }
     toast.error((err as Error).message)
   } finally {
     submitting.value = false
@@ -1278,10 +1310,13 @@ async function toggleStoreStatus(s: Store) {
   await withBusyId(busyStoreIds, s.id, async () => {
     const next: EntityStatus = s.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
     try {
-      await adminApi.updateStoreStatus(s.id, next)
+      await adminApi.updateStoreStatus(s.id, next, s.version)
       toast.success(next === 'ACTIVE' ? '已设为营业' : '已设为停业')
       await Promise.all([loadDashboard(), loadStores()])
     } catch (err) {
+      if (err instanceof ApiError && (err.code === 409 || err.status === 409)) {
+        await Promise.all([loadDashboard(), loadStores()])
+      }
       toast.error((err as Error).message)
     }
   })
@@ -1301,15 +1336,20 @@ async function removeStore(s: Store) {
   })
 }
 
+function syncProductForm(product: Product) {
+  editingProductId.value = product.id
+  productForm.name = product.name
+  productForm.sku = product.sku
+  productForm.category = product.category
+  productForm.price = product.price
+  productForm.status = product.status
+  productForm.version = product.version
+}
+
 // Product Actions
 function openProductModal(product?: Product) {
   if (product) {
-    editingProductId.value = product.id
-    productForm.name = product.name
-    productForm.sku = product.sku
-    productForm.category = product.category
-    productForm.price = product.price
-    productForm.status = product.status
+    syncProductForm(product)
   } else {
     editingProductId.value = null
     productForm.name = ''
@@ -1317,6 +1357,7 @@ function openProductModal(product?: Product) {
     productForm.category = '广式茶饮'
     productForm.price = 24
     productForm.status = 'ACTIVE'
+    productForm.version = undefined
   }
   showProductModal.value = true
 }
@@ -1324,16 +1365,30 @@ function openProductModal(product?: Product) {
 async function submitProduct() {
   submitting.value = true
   try {
+    const payload = { ...productForm }
     if (!editingProductId.value) {
-      await adminApi.createProduct({ ...productForm })
+      delete payload.version
+      await adminApi.createProduct(payload)
       toast.success('商品创建成功')
     } else {
-      await adminApi.updateProduct(editingProductId.value, { ...productForm })
+      await adminApi.updateProduct(editingProductId.value, payload)
       toast.success('商品更新成功')
     }
     showProductModal.value = false
     await Promise.all([loadDashboard(), loadProducts(), loadCoupons()])
   } catch (err) {
+    if (err instanceof ApiError && (err.code === 409 || err.status === 409)) {
+      const targetId = editingProductId.value
+      await Promise.all([loadDashboard(), loadProducts()])
+      if (targetId != null) {
+        const latest = products.value.find((p) => p.id === targetId)
+        if (latest) {
+          syncProductForm(latest)
+          toast.error('商品已被其他操作修改，已为您自动刷新最新数据，请确认后再次保存')
+          return
+        }
+      }
+    }
     toast.error((err as Error).message)
   } finally {
     submitting.value = false
@@ -1344,10 +1399,13 @@ async function toggleProductStatus(p: Product) {
   await withBusyId(busyProductIds, p.id, async () => {
     const next: EntityStatus = p.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
     try {
-      await adminApi.updateProductStatus(p.id, next)
+      await adminApi.updateProductStatus(p.id, next, p.version)
       toast.success(next === 'ACTIVE' ? '商品已上架' : '商品已下架')
       await Promise.all([loadDashboard(), loadProducts()])
     } catch (err) {
+      if (err instanceof ApiError && (err.code === 409 || err.status === 409)) {
+        await Promise.all([loadDashboard(), loadProducts()])
+      }
       toast.error((err as Error).message)
     }
   })

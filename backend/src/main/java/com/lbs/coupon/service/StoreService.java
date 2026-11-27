@@ -48,6 +48,7 @@ public class StoreService {
         store.setLat(req.getLat());
         store.setLng(req.getLng());
         store.setStatus(resolveStatus(req.getStatus(), EntityStatus.ACTIVE.name()));
+        store.setVersion(0);
         store.setCreatedAt(now);
         store.setUpdatedAt(now);
         storeMapper.insert(store);
@@ -57,6 +58,9 @@ public class StoreService {
 
     @Transactional
     public Store update(Long id, StoreSaveRequest req) {
+        if (req.getVersion() == null) {
+            throw new BusinessException("更新门店必须携带版本号 version");
+        }
         Store existing = getById(id);
         existing.setName(req.getName().trim());
         existing.setAddress(req.getAddress().trim());
@@ -66,22 +70,36 @@ public class StoreService {
         if (req.getStatus() != null && !req.getStatus().isBlank()) {
             existing.setStatus(EntityStatus.fromString(req.getStatus(), "门店状态").name());
         }
+        existing.setVersion(req.getVersion());
         existing.setUpdatedAt(TimeUtils.nowStr());
-        storeMapper.update(existing);
+        int updated = storeMapper.updateWithOptimisticLock(existing);
+        if (updated == 0) {
+            throw new BusinessException(409, "门店已被其他操作修改，请刷新后重试");
+        }
         eventPublisher.publishEvent(new StoreGeoChangedEvent(id, false));
-        return existing;
+        return storeMapper.findById(id);
     }
 
     @Transactional
     public Store updateStatus(Long id, String status) {
-        Store existing = getById(id);
+        return updateStatus(id, status, null);
+    }
+
+    @Transactional
+    public Store updateStatus(Long id, String status, Integer version) {
+        getById(id);
         String normalized = EntityStatus.fromString(status, "门店状态").name();
         String now = TimeUtils.nowStr();
-        storeMapper.updateStatus(id, normalized, now);
-        existing.setStatus(normalized);
-        existing.setUpdatedAt(now);
+        if (version != null) {
+            int updated = storeMapper.updateStatusWithOptimisticLock(id, normalized, version, now);
+            if (updated == 0) {
+                throw new BusinessException(409, "门店已被其他操作修改，请刷新后重试");
+            }
+        } else {
+            storeMapper.updateStatus(id, normalized, now);
+        }
         eventPublisher.publishEvent(new StoreGeoChangedEvent(id, false));
-        return existing;
+        return storeMapper.findById(id);
     }
 
     @Transactional

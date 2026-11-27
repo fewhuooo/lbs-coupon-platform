@@ -27,6 +27,8 @@ public interface UserCouponMapper {
 
     List<CouponCountRow> countByUserGroupedByCoupon(@Param("userId") String userId);
 
+    List<CouponCountRow> countByCouponIds(@Param("couponIds") List<Long> couponIds);
+
     List<CouponCountRow> countAllGroupedByCoupon();
 
     int markAsUsed(@Param("id") Long id, @Param("userId") String userId, @Param("usedAt") String usedAt);

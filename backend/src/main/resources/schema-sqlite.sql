@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS stores (
     lat REAL NOT NULL CHECK (lat >= -90 AND lat <= 90),
     lng REAL NOT NULL CHECK (lng >= -180 AND lng <= 180),
     status TEXT NOT NULL DEFAULT 'ACTIVE',
+    version INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS products (
     category TEXT NOT NULL,
     price NUMERIC NOT NULL CHECK (price > 0),
     status TEXT NOT NULL DEFAULT 'ACTIVE',
+    version INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

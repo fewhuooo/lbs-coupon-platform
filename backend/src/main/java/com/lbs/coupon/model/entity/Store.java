@@ -11,6 +11,7 @@ public class Store {
     private Double lat;
     private Double lng;
     private String status;
+    private Integer version;
     private String createdAt;
     private String updatedAt;
 }

@@ -345,6 +345,7 @@ import { Compass, LocateFixed, MapPin, Ticket, X } from 'lucide-vue-next'
 import LbsMapPicker from '../components/LbsMapPicker.vue'
 import CouponCard from '../components/CouponCard.vue'
 import { consumerApi } from '../api/consumer'
+import { ApiError } from '../api/http'
 import { useToast } from '../composables/useToast'
 import type { CouponType, NearbyCoupon, NearbyQueryResult, UserCoupon } from '../types'
 
@@ -376,6 +377,7 @@ const selectedCoupon = ref<NearbyCoupon | null>(null)
 
 let nearbySeq = 0
 let walletSeq = 0
+const pendingIdempotencyKeys = new Map<number, string>()
 
 const displayedCoupons = computed(() => {
   const list = [...(nearbyResult.value?.coupons || [])]
@@ -475,10 +477,16 @@ async function handleClaim(coupon: NearbyCoupon) {
   const nextSet = new Set(claimingIds.value)
   nextSet.add(coupon.id)
   claimingIds.value = nextSet
-  const idempotencyKey =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `claim-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+
+  let idempotencyKey = pendingIdempotencyKeys.get(coupon.id)
+  if (!idempotencyKey) {
+    idempotencyKey =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `claim-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    pendingIdempotencyKeys.set(coupon.id, idempotencyKey)
+  }
+
   try {
     await consumerApi.claimCoupon(coupon.id, {
       userId: props.userId,
@@ -487,9 +495,14 @@ async function handleClaim(coupon: NearbyCoupon) {
       radiusKm: radiusKm.value,
       idempotencyKey,
     })
+    pendingIdempotencyKeys.delete(coupon.id)
     toast.success('领取成功')
     await Promise.all([fetchNearby(), fetchWallet()])
   } catch (err) {
+    // Only clear key on deterministic rejection; keep it on timeout/409/5xx/network failure for safe retry
+    if (err instanceof ApiError && err.status !== 408 && err.status !== 409 && err.status < 500) {
+      pendingIdempotencyKeys.delete(coupon.id)
+    }
     toast.error((err as Error).message)
   } finally {
     const doneSet = new Set(claimingIds.value)
@@ -544,6 +557,7 @@ function onKeydown(e: KeyboardEvent) {
 watch(
   () => props.userId,
   () => {
+    pendingIdempotencyKeys.clear()
     fetchNearby()
     fetchWallet()
   },

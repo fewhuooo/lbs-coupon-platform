@@ -23,7 +23,15 @@ public interface ProductMapper {
 
     int update(Product product);
 
+    int updateWithOptimisticLock(Product product);
+
     int updateStatus(@Param("id") Long id, @Param("status") String status, @Param("updatedAt") String updatedAt);
+
+    int updateStatusWithOptimisticLock(
+            @Param("id") Long id,
+            @Param("status") String status,
+            @Param("version") Integer version,
+            @Param("updatedAt") String updatedAt);
 
     int deleteById(@Param("id") Long id);
 

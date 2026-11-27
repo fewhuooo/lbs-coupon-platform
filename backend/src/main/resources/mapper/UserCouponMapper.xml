@@ -141,6 +141,16 @@
         GROUP BY coupon_id
     </select>
 
+    <select id="countByCouponIds" resultType="com.lbs.coupon.mapper.UserCouponMapper$CouponCountRow">
+        SELECT coupon_id AS couponId, COUNT(*) AS cnt
+        FROM user_coupons
+        WHERE coupon_id IN
+        <foreach collection="couponIds" item="cid" open="(" separator="," close=")">
+            #{cid}
+        </foreach>
+        GROUP BY coupon_id
+    </select>
+
     <select id="countAllGroupedByCoupon" resultType="com.lbs.coupon.mapper.UserCouponMapper$CouponCountRow">
         SELECT coupon_id AS couponId, COUNT(*) AS cnt
         FROM user_coupons

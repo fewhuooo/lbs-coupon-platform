@@ -12,6 +12,7 @@ public class Product {
     private String category;
     private BigDecimal price;
     private String status;
+    private Integer version;
     private String createdAt;
     private String updatedAt;
 }

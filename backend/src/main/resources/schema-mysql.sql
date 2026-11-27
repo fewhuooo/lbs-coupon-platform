@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS stores (
     lat DOUBLE NOT NULL,
     lng DOUBLE NOT NULL,
     status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    version INT NOT NULL DEFAULT 0,
     created_at VARCHAR(32) NOT NULL,
     updated_at VARCHAR(32) NOT NULL,
     CONSTRAINT chk_stores_geo CHECK (lat >= -90 AND lat <= 90 AND lng >= -180 AND lng <= 180),
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS products (
     category VARCHAR(64) NOT NULL,
     price DECIMAL(10, 2) NOT NULL,
     status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    version INT NOT NULL DEFAULT 0,
     created_at VARCHAR(32) NOT NULL,
     updated_at VARCHAR(32) NOT NULL,
     CONSTRAINT chk_products_price CHECK (price > 0)

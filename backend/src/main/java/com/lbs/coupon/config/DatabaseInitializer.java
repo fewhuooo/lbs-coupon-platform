@@ -51,6 +51,29 @@ public class DatabaseInitializer implements ApplicationRunner {
             jdbcTemplate.execute("PRAGMA journal_mode = WAL");
             executeSchema("schema-sqlite.sql");
         }
+        ensureVersionColumns(isMySql);
+    }
+
+    private void ensureVersionColumns(boolean isMySql) {
+        for (String tableName : java.util.List.of("stores", "products")) {
+            if (isMySql) {
+                Integer count = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM information_schema.columns "
+                                + "WHERE table_schema = DATABASE() AND table_name = ? AND column_name = 'version'",
+                        Integer.class,
+                        tableName);
+                if (count == null || count == 0) {
+                    jdbcTemplate.execute("ALTER TABLE " + tableName + " ADD COLUMN version INT NOT NULL DEFAULT 0");
+                }
+            } else {
+                java.util.List<String> columns = jdbcTemplate.query(
+                        "PRAGMA table_info(" + tableName + ")",
+                        (rs, rowNum) -> rs.getString("name"));
+                if (!columns.contains("version")) {
+                    jdbcTemplate.execute("ALTER TABLE " + tableName + " ADD COLUMN version INTEGER NOT NULL DEFAULT 0");
+                }
+            }
+        }
     }
 
     private void ensureDbParentDirectory() throws IOException {
